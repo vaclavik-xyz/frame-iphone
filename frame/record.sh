@@ -6,7 +6,14 @@
 #   env: FIP_REC_ROOT (default ~/frame-iphone-rec), FIP_KEEP_CAMD=1 (leave our ft-camd running),
 #        FIP_RECORD_HZ=N (at most N sets a second; unset: every set, about 83 MB/s at 30 sets/s),
 #        FIP_DARK=1 (also the near-black exposures, twice the data; they showed nothing of
-#        the phone in the 2026-12-12 survey, docs/measurements.md)
+#        the phone in the 2026-12-12 survey, docs/measurements.md),
+#        FIP_STAGE=0 (write straight to disk instead of staging the take in /dev/shm)
+#
+# Staging: twice, recording at the full rate (about 83 MB/s) to disk ended with SteamVR's
+# compositor killed by SIGXCPU about 20 s in, roughly when the dirty pages reached the
+# kernel's background writeback threshold (docs/measurements.md). So by default the take is
+# written to RAM (/dev/shm, no writeback) and moved to disk afterwards with direct I/O at
+# idle priority, which leaves the page cache alone.
 #
 # Today the frames come from Frametop's ft-camd and ft-hands --record-only (the recording
 # format is Frametop's FHSET01, read by fip/sources/recording.py). Nothing is installed:
@@ -29,7 +36,11 @@ hands="$ft/hands/build/ft-hands"
 poselog="$here/poselog/build/fip-poselog"
 ring=/run/user/$(id -u)/frametop-hands/cam-ring
 root=${FIP_REC_ROOT:-$HOME/frame-iphone-rec}
-dir="$root/$(date +%Y%m%d-%H%M%S)-$name"
+final="$root/$(date +%Y%m%d-%H%M%S)-$name"
+dir=$final
+if [ "${FIP_STAGE:-1}" = 1 ]; then
+  dir="/dev/shm/fip-rec-$(basename "$final")"
+fi
 
 die() { echo "record.sh: $*" >&2; exit 1; }
 case "${FIP_RECORD_HZ:-}" in ''|*[!0-9]*|0) [ -z "${FIP_RECORD_HZ:-}" ] || die "FIP_RECORD_HZ must be a positive integer";; esac
@@ -37,8 +48,31 @@ case "${FIP_RECORD_HZ:-}" in ''|*[!0-9]*|0) [ -z "${FIP_RECORD_HZ:-}" ] || die "
 [ -x "$camd" ] && [ -x "$hands" ] || die "Frametop's ft-camd/ft-hands not found under $ft"
 pgrep -x vrserver >/dev/null || die "SteamVR is not running"
 
+if [ "$dir" != "$final" ]; then
+  # about 2.8 MB a set (5.6 with dark frames), at most 30 sets a second, plus 1 GB to spare
+  per_set=$((${FIP_DARK:-0} == 1 ? 5600 : 2800))
+  need_mb=$(( seconds * ${FIP_RECORD_HZ:-30} * per_set / 1000 + 1024 ))
+  free_mb=$(df -m --output=avail /dev/shm | tail -1)
+  [ "$free_mb" -gt "$need_mb" ] || die "/dev/shm has $free_mb MB free, the take needs about $need_mb MB (shorter take, lower FIP_RECORD_HZ, or FIP_STAGE=0)"
+fi
 mkdir -p "$root" && chmod 700 "$root"
 mkdir -m 700 "$dir"
+moved=0
+move_to_disk() {   # the staged take to its place on disk: direct I/O, idle priority
+  if [ "$dir" = "$final" ] || [ "$moved" = 1 ] || [ ! -d "$dir" ]; then return 0; fi
+  moved=1
+  mkdir -m 700 "$final"
+  local f
+  for f in "$dir"/*; do
+    [ -e "$f" ] || continue
+    case "$f" in
+      *.bin) ionice -c3 nice -n 19 dd if="$f" of="$final/${f##*/}" bs=8M oflag=direct status=none &&
+               [ "$(stat -c %s "$f")" = "$(stat -c %s "$final/${f##*/}")" ] && rm -f "$f" ;;
+      *) cp -p "$f" "$final/" && rm -f "$f" ;;
+    esac
+  done
+  rmdir "$dir" 2>/dev/null || echo "record.sh: some of the take stayed in $dir" >&2
+}
 
 # --- the camera broker: ours, unless Frametop's own is already running
 camd_args=(--status 5)
@@ -65,7 +99,7 @@ stop_poselog() {
   done
   return 0
 }
-cleanup() {
+stop_all() {
   stop_poselog
   [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1
   if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
@@ -73,7 +107,8 @@ cleanup() {
   fi
   return 0
 }
-trap cleanup EXIT
+on_exit() { stop_all; move_to_disk; }   # an interrupted take still lands on disk
+trap on_exit EXIT
 trap 'exit 130' INT TERM
 for _ in $(seq 50); do [ -e "$ring" ] && break; sleep 0.2; done
 [ -e "$ring" ] || die "no ring at $ring"
@@ -115,7 +150,7 @@ off1=$(raw_minus_mono)
 end_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
 journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"$dir/ft-camd.log" 2>/dev/null || true
 
-cleanup
+stop_all
 
 NAME="$name" NOTE="$note" SECONDS_="$seconds" OFF0="$off0" OFF1="$off1" START="$start_ns" END="$end_ns" \
 HZ="${FIP_RECORD_HZ:-}" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
@@ -127,5 +162,6 @@ json.dump(dict(name=e['NAME'], note=e['NOTE'], seconds=float(e['SECONDS_']),
                camd=e['CAMD'], record_hz=int(e['HZ'] or 0), frametop_release=e['FTREL'], ft_hands_rc=int(e['RC'])),
           open(sys.argv[1], 'w'), indent=1)
 EOF
-size=$(du -sh "$dir" | cut -f1)
-echo "$dir ($size, ft-hands exit $rc)"
+move_to_disk
+size=$(du -sh "$final" | cut -f1)
+echo "$final ($size, ft-hands exit $rc)"

@@ -97,3 +97,24 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
 - **Dark-screen takes** (session 1, black image): the rule found a pair in 80% of
   auto-near sets but in only 5% of auto-far; saturated share median 12% and 0%. A black
   screen is not reliably a bright quad.
+
+## Session 3 (2026-12-12 17:44, phone lying still on the desk, 30 sets/s, no dark frames)
+
+- **still-headstill** (15 s, head still): 451 sets, none dropped.
+- **still-headmove** (30 s planned): SteamVR's compositor was killed with **SIGXCPU again**
+  at 17:45:54, about 20 s (599 sets) into the take. The take holds those 20 s.
+- **What the two crashes share:** both came while recording at about 83 MB/s straight to
+  disk (session 1: 15 sets/s with dark frames; session 3: 30 sets/s without). Session 2 at
+  about 28 MB/s ran 7 takes without one. vrcompositor's RenderThread runs SCHED_RR 80 with
+  `RLIMIT_RTTIME` 100 ms soft / 200 ms hard (prlimit, 17:47): the kernel sends SIGXCPU
+  when such a thread runs 100 ms without blocking. `vm.dirty_background_ratio` is 10
+  (of 15.6 GB RAM, about 1.5 GB), which 83 MB/s fills in about 18-20 s, when this crash
+  came. **Hypothesis, not proven:** the kernel's bulk writeback starting then stalls the
+  compositor's frame path. `frame/record.sh` now stages takes in /dev/shm (no writeback
+  while recording) and moves them to disk afterwards with direct I/O at idle priority.
+  Whether that prevents the crash is **unverified** until a full-rate take is tried.
+- **The phone lying flat is not a saturated quad:** at about 0.7 m and seen at a grazing
+  angle, its screen shows its content (icons) at mid grey, about 70 px long. The survey's
+  bright-patch finder (one global threshold) breaks it into pieces, so no stereo
+  measurement of the still phone yet; it waits for the real detector. It also means
+  screen content survives when the screen is not saturated.
