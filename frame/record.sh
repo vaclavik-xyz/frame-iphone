@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Record one take on the Steam Frame: the tracking cameras' frame sets (with the dark
+# exposures), the head pose log, the factory calibration and a meta.json.
+#
+# usage: frame/record.sh NAME SECONDS [NOTE...]
+#   env: FIP_REC_ROOT (default ~/frame-iphone-rec), FIP_KEEP_CAMD=1 (leave our ft-camd running),
+#        FIP_RECORD_HZ=N (at most N sets a second; unset: every set, about 165 MB/s with dark frames)
+#
+# Today the frames come from Frametop's ft-camd and ft-hands --record-only (the recording
+# format is Frametop's FHSET01, read by fip/sources/recording.py). Nothing is installed:
+# ft-camd runs as a transient user unit with the capabilities Frametop's installer already
+# gave it, and stops after the take unless FIP_KEEP_CAMD=1.
+#
+# Recordings show your room and hands. They stay on the headset (mode 0700) unless moved.
+set -euo pipefail
+
+name=${1:?usage: record.sh NAME SECONDS [NOTE...]}
+seconds=${2:?usage: record.sh NAME SECONDS [NOTE...]}
+shift 2
+note="$*"
+
+here=$(cd "$(dirname "$0")" && pwd)
+ft=${FRAMETOP:-$HOME/.local/share/frametop/releases/current}
+inbox="$ft/scripts/in-box"
+camd="$ft/hands/build/ft-camd"
+hands="$ft/hands/build/ft-hands"
+poselog="$here/poselog/build/fip-poselog"
+ring=/run/user/$(id -u)/frametop-hands/cam-ring
+root=${FIP_REC_ROOT:-$HOME/frame-iphone-rec}
+dir="$root/$(date +%Y%m%d-%H%M%S)-$name"
+
+die() { echo "record.sh: $*" >&2; exit 1; }
+[ -x "$poselog" ] || die "build the pose logger first: (cd $here/poselog && $inbox make)"
+[ -x "$camd" ] && [ -x "$hands" ] || die "Frametop's ft-camd/ft-hands not found under $ft"
+pgrep -x vrserver >/dev/null || die "SteamVR is not running"
+
+mkdir -p "$root" && chmod 700 "$root"
+mkdir -m 700 "$dir"
+
+# --- the camera broker: ours with dark frames, unless Frametop's own is already running
+started_camd=0
+if systemctl --user is-active -q frametop-camd.service; then
+  camd_src="frametop-camd.service (no dark frames)"
+elif systemctl --user is-active -q fip-camd.service; then
+  camd_src="fip-camd (ft-camd --with-dark)"
+else
+  systemd-run --user --quiet --collect --unit=fip-camd \
+    --description="frame-iphone: ft-camd with dark frames" "$camd" --with-dark --status 5
+  started_camd=1
+  camd_src="fip-camd (ft-camd --with-dark)"
+fi
+for _ in $(seq 50); do [ -e "$ring" ] && break; sleep 0.2; done
+[ -e "$ring" ] || die "no ring at $ring"
+
+raw_minus_mono() {
+  python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW) - time.clock_gettime_ns(time.CLOCK_MONOTONIC))'
+}
+
+cp /persist/xrservice.json /persist/device_config.json "$dir/"
+off0=$(raw_minus_mono)
+start_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
+
+"$inbox" "$poselog" "$dir/poses.jsonl" --seconds $((seconds + 3)) 2>"$dir/poselog.log" &
+plog=$!
+sleep 0.5
+hz_args=()
+[ -n "${FIP_RECORD_HZ:-}" ] && hz_args=(--record-hz "$FIP_RECORD_HZ")
+# --record-for counts the frames' time, so with no frames (headset not worn: the cameras idle)
+# it would wait forever. Stop it through its pidfile (a signal to in-box doesn't reach it).
+pidfile="$dir/ft-hands.pid"
+"$inbox" "$hands" --record-only --record "$dir" --record-for "$seconds" "${hz_args[@]}" \
+  --pidfile "$pidfile" >"$dir/ft-hands.log" 2>&1 &
+rec=$!
+deadline=$((SECONDS + seconds + 15))
+while kill -0 "$rec" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 0.5; done
+timed_out=0
+if kill -0 "$rec" 2>/dev/null; then
+  timed_out=1
+  echo "record.sh: no end after $((seconds + 15)) s (are the cameras running? is the headset worn?)" >&2
+  "$ft/hands/ft-hands-stop" "$pidfile"
+fi
+set +e
+wait "$rec"
+rc=$?
+set -e
+[ "$timed_out" = 1 ] && rc=124
+kill -INT "$plog" 2>/dev/null || true
+wait "$plog" 2>/dev/null || true
+off1=$(raw_minus_mono)
+end_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
+journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"$dir/ft-camd.log" 2>/dev/null || true
+
+if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
+  systemctl --user stop fip-camd.service || true
+fi
+
+NAME="$name" NOTE="$note" SECONDS_="$seconds" OFF0="$off0" OFF1="$off1" START="$start_ns" END="$end_ns" \
+HZ="${FIP_RECORD_HZ:-}" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
+import json, os, sys
+e = os.environ
+json.dump(dict(name=e['NAME'], note=e['NOTE'], seconds=float(e['SECONDS_']),
+               start_mono_ns=int(e['START']), end_mono_ns=int(e['END']),
+               raw_minus_mono_ns=int(e['OFF0']), raw_minus_mono_end_ns=int(e['OFF1']),
+               camd=e['CAMD'], record_hz=int(e['HZ'] or 0), frametop_release=e['FTREL'], ft_hands_rc=int(e['RC'])),
+          open(sys.argv[1], 'w'), indent=1)
+EOF
+size=$(du -sh "$dir" | cut -f1)
+echo "$dir ($size, ft-hands exit $rc)"

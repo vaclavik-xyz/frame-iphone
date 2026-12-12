@@ -1,0 +1,11 @@
+# Phase 1, step 1: how the iPhone's lit screen looks in the mono (IR) tracking cameras.
+# name|seconds|instruction (shown as a notification before each take)
+nophone|15|Bez telefonu: ruce před sebou, pomalu se rozhlédni po místnosti (monitory, okna, lampy).
+auto-near|20|Jas AUTOMATICKÝ, domovská obrazovka. Telefon na výšku asi 30 cm před obličejem, displejem k sobě. Pomalu natáčej vlevo-vpravo, nahoru-dolů a v rovině displeje, až o 45 stupňů.
+auto-far|20|Jas AUTOMATICKÝ, domovská obrazovka. Telefon v natažené ruce (asi 60 cm), natáčej stejně jako předtím.
+max-near|20|Jas na MAXIMUM, domovská obrazovka. Asi 30 cm, natáčej jako předtím.
+max-far|20|Jas na MAXIMUM, domovská obrazovka. Natažená ruka (asi 60 cm), natáčej jako předtím.
+max-dark|20|Jas na MAXIMUM, TMAVÝ obsah (černý obrázek přes celý displej). Pomalu přibližuj a vzdaluj 25 až 60 cm.
+use-thumb|25|Jas automatický. Běžné používání v jedné ruce: palcem scrolluj a ťukej, občas pohni hlavou.
+landscape|20|Jas automatický, video nebo fotka NA ŠÍŘKU, obouruč. Pomalu natáčej.
+away|15|Negativní vzorek: telefon zamkni (zhasnutý displej) a drž ho v ruce, pak ho otoč displejem od sebe.
