@@ -4,7 +4,7 @@ What only a person wearing the headset can check, in order. Each step's instruct
 to them in the chat right before it starts (notifications don't reach the headset,
 docs/recording.md).
 
-0. **Avahi** (once, needs the owner's consent and sudo): in
+0. **Avahi** (done 2026-12-12; again after a SteamOS update resets it): in
    `/etc/avahi/avahi-daemon.conf` set `disable-publishing=no` and
    `disable-user-service-publishing=no`, then `sudo systemctl restart avahi-daemon`.
    Without it UxPlay can't announce itself (docs/measurements.md, "Live path").
