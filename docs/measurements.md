@@ -47,8 +47,45 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   long at arm's length in slam_left (take 3, set 150). Laptop screens in the same frames
   are bright with readable content, so these cameras see display light.
 
-## iPhone 17 Pro Max screen with light content
+## Session 2 (2026-12-12 17:26, `frame/takes/screen-survey-light.txt`, 10 sets/s, no dark frames)
 
-**Unverified.** Session 2 (`frame/takes/screen-survey-light.txt`) is pending. The screen
-size will be measured from two-camera fits (docs/phone-screen-reuse.md) and checked
-against 2868x1320 px at 460 ppi.
+- **All 7 takes complete**, 151-251 sets, none dropped; SteamVR stayed up. XRService's
+  "Group write was late" came twice in the 3.3 min (20 times in 2.75 min in session 1).
+- **The upper cameras are one camera twice.** In ft-camd's ring (and so in the recordings)
+  `upper_left` and `upper_right` were pixel-identical in 21 of 21 sampled sets of session 1
+  and of session 2, with capture times 0.02-0.07 ms apart. ft-camd names the sensor of both
+  nodes `og0ve10 5-0060`, while XRService's log puts `upper_right` on `5-003e`. So only the
+  two side cameras (and one upper view of unknown identity) are usable from Frametop 0.4.0
+  on this headset. Not reported upstream yet.
+- **The lit screen with light content** (`tools/phone_stats.py`, every 2nd set; a pair of
+  bright patches in slam_left and slam_right whose centre rays meet within 2 cm, 0.12-1 m
+  away, with phone-like sides of 100-220 x 40-110 mm):
+
+  | take | sets with a pair | distance (m, median) | ray miss (mm, median) | size (mm, median) | saturated | 4-corner hull |
+  |---|---|---|---|---|---|---|
+  | light-auto-near | 98% | 0.44 | 0.5 | 161 x 78 | 84% | 75% |
+  | light-auto-far | 94% | 0.44 | 0.4 | 161 x 78 | 82% | 84% |
+  | light-max-near | 81% | 0.40 | 0.4 | 158 x 77 | 90% | 80% |
+  | light-max-far | 100% | 0.51 | 0.3 | 162 x 78 | 83% | 64% |
+  | use-thumb | 90% | 0.42 | 3.3 | 162 x 77 | 80% | 64% |
+  | landscape | 86% | 0.41 | 11.9 | 164 x 87 | 77% | 60% |
+
+  The screen is near white (mean 241-250 of 255 inside, 115-138 in a ring around it) in
+  every brightness setting tried: auto brightness already saturates these cameras. The
+  takes called "near" and "far" came out at similar distances (0.40-0.51 m median); the
+  user held the phone where it was comfortable.
+- **Size:** in light-max-far the bright outline measured 162 x 78 mm (p10-p90 160-165 x
+  77.6-80.9 mm). That is larger than the computed active area (158.4 x 72.9 mm) and close
+  to the published body (163.4 x 78.0 mm). **Unverified why:** bloom of a saturated
+  screen widening the outline is the likely cause (phone-screen learns such a "glow"
+  margin per camera). The minimum-area rectangle also ignores the rounded corners.
+- **Size alone does not tell the phone apart.** The same rule found a pair in 91% of the
+  "nophone" take's sets and 97% of the "away" take's (screen off, then turned away).
+  Looking at 16 of them: parts of a laptop screen, a bright sleeve, and above all **the
+  back of the phone, which is as white as the lit screen in these cameras**, with the
+  camera cut-out visible (a case, most likely; **unverified** which). The "nophone" take
+  also turned out to contain the phone (dark screen) in some sets; its `labels.json`
+  says so.
+- **Dark-screen takes** (session 1, black image): the rule found a pair in 80% of
+  auto-near sets but in only 5% of auto-far; saturated share median 12% and 0%. A black
+  screen is not reliably a bright quad.
