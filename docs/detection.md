@@ -226,6 +226,10 @@ Left for later, and why:
   ~0.7 m away is small and smears when the head turns. Edge-based quad detection (the
   screen's dark border) is the next thing to try.
 
+- **Camera timing** (the delay between a frame's timestamp and its exposure, and whether
+  ft-camd's frames can be older than their stamps): needs a still phone with the head
+  moving; `fip.live --log` records what the live tracker sees for it.
+
 ### A thumb across the outline (same evening)
 
 A thumb across the screen notches the bright patch, and the patch failed the solidity
@@ -244,6 +248,3 @@ identical but for use-thumb (82% / 85% stereo); 0.80 is kept.
 
 Rectified crops of use-thumb and landscape (`tools/crops.py`) show the screen with the
 thumb over it in every posed set, island at the +x end.
-- **Camera timing** (the delay between a frame's timestamp and its exposure, and whether
-  ft-camd's frames can be older than their stamps): needs a still phone with the head
-  moving; `fip.live --log` records what the live tracker sees for it.

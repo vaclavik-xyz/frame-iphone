@@ -88,3 +88,22 @@ def test_half_size_search_keeps_the_full_size_area_limits():
     cv2.rectangle(img, (100, 100), (100 + w, 100 + w // 2), 250, -1)
     assert find_candidates(img) == []
     assert find_candidates(img, downscale=2) == []
+
+
+def test_a_thumb_notch_still_gives_the_screen_and_its_corners():
+    img = np.full((400, 500), 50, np.uint8)
+    truth = rounded_rect(img, (250, 200), (170, 80), 12, 8, 250)
+    # a thumb: a dark finger shape entering from below, across a long side
+    # (solidity about 0.84: the old 0.88 threshold refused it)
+    cv2.ellipse(img, (215, 240), (22, 60), 15, 0, 360, 70, -1)
+    img = cv2.GaussianBlur(img, (0, 0), 0.8)
+    cs = find_candidates(img)
+    assert len(cs) == 1 and 0.8 <= cs[0].solidity < 0.88, [c.solidity for c in cs]
+    d = np.linalg.norm(cs[0].corners[:, None] - truth[None], axis=2).min(axis=1)
+    assert d.max() < 2.0, d
+
+
+def test_a_shapeless_bright_blob_is_still_refused():
+    img = np.full((400, 500), 50, np.uint8)
+    cv2.fillPoly(img, [np.array([[100, 100], [300, 100], [300, 140], [160, 140], [160, 300], [100, 300]])], 250)
+    assert find_candidates(img) == []                     # an L: solidity about 0.55
