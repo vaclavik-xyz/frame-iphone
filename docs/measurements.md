@@ -146,4 +146,7 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   cleanly on SIGINT, leaving no ft-camd running. Tracker steps there took 63 ms median;
   after the half-size search, offline steps take 24-31 ms median on the Frame
   (light-auto-near and nophone cuts; p90 39-61 ms).
-- **Not tried yet:** the overlay with the phone in hand, its placement, its lag.
+- After the half-size search and the vectorised edges, the same smoke test (cameras
+  idling, no phone) ran tracker steps at 14.8 ms median, 29.7 ms p90 (was 63 / 78).
+- **Not tried yet:** the overlay with the phone in hand, its placement, its lag
+  (docs/live-test.md).
