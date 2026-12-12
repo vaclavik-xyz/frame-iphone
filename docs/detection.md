@@ -13,9 +13,10 @@ something not measured yet, it says so.
    0.3-0.5 mm (median) when the phone is held still-ish. So the two side cameras alone can
    give a metric 6DoF pose. The upper pair is unusable through Frametop 0.4.0 today
    (both ring slots carry the same camera).
-3. Brightness and size do not identify the phone: the **back of the phone is as white**
-   (its green woven-fabric case reflects the IR),
-   and parts of laptop screens and a bright sleeve pass a size test.
+3. Brightness and size do not identify the phone: parts of laptop screens, a bright
+   sleeve and blurred bright blobs (a lamp, a window) pass a size test. (An earlier
+   version of this line said the phone's back is as white as the screen; that was a
+   misreading, see docs/measurements.md.)
 4. A black screen is not a bright quad (5% at arm's length). Dark content is out of scope
    for the first detector; it falls back to the hand (see below).
 5. The bright outline is about 162 x 78 mm, larger than the computed active area
@@ -93,9 +94,10 @@ existing takes, and take A.
 
 Implemented: `fip/detect.py` (multi-level candidates, quad fit, half-level edge
 refinement), `fip/pose.py` (stereo pose with scale, one-camera IPPE), `fip/tracker.py`
-(prediction window, stereo choice, orientation by continuity), `tools/replay.py`. Not yet:
-front/back identity, Dynamic Island orientation, AirPlay matching, the One-Euro filter,
-ft-hands input, the live overlay.
+(prediction window, stereo choice, orientation by continuity), `tools/replay.py`. The
+second and third passes below add stereo through the other camera's edges and the
+Dynamic Island. Not yet: AirPlay matching, the One-Euro filter, ft-hands input, the live
+overlay.
 
 `tools/replay.py` on cuts of the recordings (every 3rd set; every 6th for the still
 takes), run on the Frame:
@@ -130,8 +132,8 @@ What the numbers say:
 - **Failures:** a dim, distant screen with dark widgets (still-headmove) breaks into
   pieces and merges with a bright wall behind it, so it is never acquired; a thumb across
   the screen breaks its outline (use-thumb). Both need edge-based quad detection (the
-  screen's dark border), not more thresholds. The landscape take is unclear: what both
-  cameras see looks like the back of the phone with its camera plateau; to be checked.
+  screen's dark border), not more thresholds. The landscape take shows the screen (the
+  user held it facing them, home screen); its dark widgets break it up.
 - Held-in-hand world spread is the hand's own motion, not noise; jitter while held needs
   a filter and the per-camera timing check (take A with the head moving).
 
@@ -161,10 +163,34 @@ them.
 | still-headstill | 66% → 66% | 1.1 / 3.3 |
 | still-headmove | 2% → 3% | 16.6 / 774 |
 
-- **"away" is the phone's back.** The overlays show the bright case with the camera
-  plateau; the pose is the phone's, with the normal on the wrong side. This is the
-  front/back identity check of step 5, now needed: without it a turned-away phone gets a
-  screen drawn on its back.
-- **Not explained yet:** session 1's auto-far (black image) gives 4% stereo with a large
-  spread, and still-headmove stays at 3% with outliers to 1.3 m. Both need a look at the
-  overlays before the next change.
+- **"away" is the lit screen, not the back** (a first reading said the back; the
+  rectified crops show the home screen with the Dynamic Island and a finger on it).
+- **The false poses** (session 1 auto-far, one set in still-headmove, up to 1.3 m off)
+  are blurred, saturated blobs without a sharp outline or any island: a lamp or window.
+
+### Third pass: the Dynamic Island (same day)
+
+`fip/identity.py` rectifies each side camera's view of the fitted rectangle to an upright
+1 px/mm crop and looks for the island: near each short end, the rows' darkest values dip
+in the middle with bright rows on both sides. Over the cuts, before using it:
+
+| take | views with the island at one end (+x / -x / neither) |
+|---|---|
+| light-auto-near | 109 / 0 / 12 |
+| light-auto-far | 103 / 0 / 21 |
+| light-max-near | 97 / 0 / 11 |
+| light-max-far | 103 / 0 / 2 |
+| use-thumb | 22 / 40 / 12 (the tracker had turned the phone 180° after losing it) |
+| landscape | 22 / 0 / 0 |
+| away | 33 / 0 / 7 |
+| still-headstill | 57 / 7 / 70 (one camera ambiguous: dark content at the other end) |
+| false blobs (auto-far, one still-headmove set) | 1 / 0 / 15, dip at most 57 grey levels against 126-168 on screens |
+
+The tracker now sums the evidence over both cameras (+ at the +x end) and needs at least
+80 with a dip of 100 grey levels in one view. **Acquiring a pose requires the island**;
+while tracking it does not (a thumb may cover it). When seen, the island's end is the
+pose's +x end: the top. Result over the cuts: the false poses are gone (auto-far 4% → 0%),
+every other take's detection rate is unchanged, and the island was seen in 98-100% of the
+posed sets of the light takes (72% still-headstill, 50% still-headmove), always at +x, so
+no 180° flips. The cost: a screen showing only black is never acquired.
+

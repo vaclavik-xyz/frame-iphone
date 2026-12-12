@@ -88,10 +88,14 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   margin per camera). The minimum-area rectangle also ignores the rounded corners.
 - **Size alone does not tell the phone apart.** The same rule found a pair in 91% of the
   "nophone" take's sets and 97% of the "away" take's (screen off, then turned away).
-  Looking at 16 of them: parts of a laptop screen, a bright sleeve, and above all **the
-  back of the phone, which is as white as the lit screen in these cameras**, with the
-  camera cut-out visible. The phone (orange) is in a green TechWoven (woven fabric) case
-  (the user, 2026-12-12): that fabric is what shows white in the IR cameras. The "nophone" take
+  Looking at 16 of them: parts of a laptop screen, a bright sleeve, and the phone
+  itself. **Correction (later the same day):** these crops were first read as the phone's
+  bright back with its camera cut-out. Rectified crops of the tracked rectangle
+  (`tools/crops.py`) show the lit home screen instead: the same icons and widgets as in
+  the light takes, the Dynamic Island, a finger on the glass. The "away" take's screen
+  was on for much of the take, and the "cut-out" was a dark widget. How the back looks
+  (orange phone, green TechWoven case, the user, 2026-12-12) is **not measured**: no
+  crop of it has been seen yet. The "nophone" take
   also turned out to contain the phone (dark screen) in some sets; its `labels.json`
   says so.
 - **Dark-screen takes** (session 1, black image): the rule found a pair in 80% of

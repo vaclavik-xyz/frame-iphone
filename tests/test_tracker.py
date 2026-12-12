@@ -10,14 +10,25 @@ from fip.tracker import PhoneTracker
 from test_pose import head_cams, observe
 
 
-def render(cam, pose, size=(0.162, 0.078)):
+def _poly(cam, pose, corners_phone):
+    c = corners_phone @ pose.R.T + pose.t
+    pts = np.concatenate([c[k] + np.linspace(0, 1, 40)[:, None] * (c[(k + 1) % 4] - c[k]) for k in range(4)])
+    uv, _ = cam.project(pts)
+    return np.round(uv * 4).astype(np.int32)
+
+
+def render(cam, pose, size=(0.162, 0.078), island=True):
+    """A lit screen (densely sampled edges, so the fisheye bends them) with the Dynamic
+    Island: a dark bar 6 mm inside the model's +x end, 16 x 4 mm."""
     img = np.full((cam.height, cam.width), 40, np.uint8)
     if pose is not None:
-        # densely sampled edges, so the fisheye's bending of the sides is drawn too
-        c = pose.corners(size)
-        pts = np.concatenate([c[k] + np.linspace(0, 1, 40)[:, None] * (c[(k + 1) % 4] - c[k]) for k in range(4)])
-        uv, _ = cam.project(pts)
-        cv2.fillPoly(img, [np.round(uv * 4).astype(np.int32)], 250, shift=2)
+        L, S = size
+        rect = np.array([[-L / 2, S / 2, 0], [L / 2, S / 2, 0], [L / 2, -S / 2, 0], [-L / 2, -S / 2, 0]])
+        cv2.fillPoly(img, [_poly(cam, pose, rect)], 250, shift=2)
+        if island:
+            x0, x1 = L / 2 - 0.008, L / 2 - 0.004
+            pill = np.array([[x0, 0.008, 0], [x1, 0.008, 0], [x1, -0.008, 0], [x0, -0.008, 0]])
+            cv2.fillPoly(img, [_poly(cam, pose, pill)], 30, shift=2)
     return cv2.GaussianBlur(img, (0, 0), 0.8)
 
 
@@ -42,10 +53,10 @@ def test_tracker_follows_a_moving_phone_and_keeps_its_orientation():
         assert r.kind == 'stereo'
         assert np.linalg.norm(r.pose.t - truth.t) < 0.006
         assert r.world is not None and np.allclose(r.world[:3, 3], head[:3, :3] @ r.pose.t + head[:3, 3])
-    # the "top" end chosen at the start is kept: no 180-degree flips between sets
-    ref = results[0][1].pose.R @ results[0][0].R.T
-    for truth, r in results[1:]:
-        assert angle_deg(r.pose.R @ truth.R.T, ref) < 3.0
+    # the island's end is +x: the true orientation every time, never the 180-degree twin
+    for truth, r in results:
+        assert angle_deg(r.pose.R, truth.R) < 3.0
+        assert r.island > 0
     r = tr.step(frameset(cams, None, head, 7 * 33_000_000))
     assert r.kind == 'none' and r.pose is None
 
@@ -152,3 +163,23 @@ def test_find_edges_needs_all_four_sides():
     assert find_edges(img, q + 3) is not None
     img[90:190, 270:300] = 230                     # the right side merges into a bright area
     assert find_edges(img, q + 3) is None
+
+
+def test_acquiring_needs_the_island():
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    fs = frameset(cams, truth, head, 0)
+    for c in cams:                               # the same quad without the island: a lamp-like blob
+        fs.frames[c.name] = CameraFrame(c.name, render(c, truth, island=False), 0, c, head)
+    assert PhoneTracker({c.name: c for c in cams}).step(fs).pose is None
+    assert PhoneTracker({c.name: c for c in cams}, require_island=False).step(fs).pose is not None
+
+
+def test_island_sets_the_top_even_when_turned_over():
+    cams = head_cams()
+    head = np.eye(4)
+    # the phone upside down in the world: its +x (island) end points down
+    truth = Pose(rodrigues([0.0, 0.0, np.pi]) @ rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    r = PhoneTracker({c.name: c for c in cams}).step(frameset(cams, truth, head, 0))
+    assert r.pose is not None and angle_deg(r.pose.R, truth.R) < 3.0

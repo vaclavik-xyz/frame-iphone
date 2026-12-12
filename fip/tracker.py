@@ -7,13 +7,17 @@ Per FrameSet (fip.source):
 2. Stereo: every pair of candidates whose centre rays meet within ``max_miss`` at a
    plausible distance gets a joint pose fit (fip.pose.stereo_pose); kept when its fitted
    size is near the model's and its rays fit.
-3. Choice: the pose nearest the prediction while tracking; with none, the best fit.
-   Without a stereo pose, one camera's pose (known size) is used only near the prediction.
-4. Which end is the top (the 180° ambiguity of a rectangle): the turn nearest the previous
-   pose; with none, the one whose long axis points most upward in the world.
+3. Choice: the pose nearest the prediction while tracking. Acquiring (no prediction, or
+   a stereo pose far from it), a pose counts only when the Dynamic Island is seen
+   (fip.identity): that turns away bright blobs that pass the quad tests (a lamp, a
+   window). Without a stereo pose, one camera's pose (known size) is used only near the
+   prediction.
+4. Which end is the top (the 180° ambiguity of a rectangle): the island's end, +x, when it
+   is seen; otherwise the turn nearest the previous pose.
 
 Hand input (ft-hands) is not used yet; the tracker works from the screen alone, as
-docs/plan.md requires. Front/back identity is not checked yet (docs/detection.md step 5).
+docs/plan.md requires. A screen showing nothing but black hides the island too, so it is
+not acquired (docs/detection.md).
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ import numpy as np
 from .camera import Camera
 from .detect import Candidate, find_candidates, find_edges
 from .geom import angle_deg
+from .identity import island, rectify
 from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
 from .source import FrameSet
 
@@ -40,6 +45,7 @@ class Result:
     kind: str = 'none'                    # stereo | mono | none
     ncand: dict = field(default_factory=dict)
     chosen: dict = field(default_factory=dict)   # cam -> Candidate used
+    island: float = 0.0                   # summed island evidence, + at the pose's +x end
 
 
 def _closest_point(o1, d1, o2, d2):
@@ -58,13 +64,16 @@ def _closest_point(o1, d1, o2, d2):
 class PhoneTracker:
     def __init__(self, cams: dict[str, Camera], size=DEFAULT_SIZE, max_miss=0.02,
                  scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
-                 window_px=60, mono_tilt_deg=25.0):
+                 window_px=60, mono_tilt_deg=25.0, require_island=True,
+                 island_score=80.0, island_dip=100.0):
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
         self.max_miss, self.scale_range, self.max_rms = max_miss, scale_range, max_rms
         self.gate_m, self.full_every, self.window_px = gate_m, full_every, window_px
         self.mono_tilt_deg = mono_tilt_deg
+        self.require_island = require_island
+        self.island_score, self.island_dip = island_score, island_dip
         self.scales: list[float] = []
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
@@ -138,23 +147,38 @@ class PhoneTracker:
         if not poses:
             return res
 
+        near = []
         if pred is not None:
             near = [p for p in poses if np.linalg.norm(p[0].t - pred[:3, 3]) < self.gate_m]
             if res.kind == 'mono':
                 # one camera: the planar tilt ambiguity; the normal must agree with the prediction
                 near = [p for p in near if p[0].R[:, 2] @ pred[:3, 2] > np.cos(np.radians(self.mono_tilt_deg))]
-            if not near:
-                if res.kind == 'mono':
-                    res.kind = 'none'
-                    return res
-                near = poses                            # a stereo pose far from the prediction: re-acquire
+        if near:
             best = min(near, key=lambda p: np.linalg.norm(p[0].t - pred[:3, 3])
                        + 0.001 * np.degrees(np.arccos(np.clip(p[0].R[:, 2] @ pred[:3, 2], -1, 1))))
+            score = self._island(fs, best[0])
         else:
-            best = min(poses, key=lambda p: p[0].rms_rad + 0.01 * abs(p[0].scale - 1.0))
+            if res.kind == 'mono':                      # one camera never acquires
+                res.kind = 'none'
+                return res
+            # acquiring: the best-fitting pose on which the island is seen
+            best, score = None, 0.0
+            for p in sorted(poses, key=lambda p: p[0].rms_rad + 0.01 * abs(p[0].scale - 1.0)):
+                sc = self._island(fs, p[0])
+                if not self.require_island or abs(sc) >= self.island_score:
+                    best, score = p, sc
+                    break
+            if best is None:
+                res.kind = 'none'
+                return res
         pose, chosen = best
-        pose = self._orient(pose, pred, head)
-        res.pose, res.chosen = pose, chosen
+        if abs(score) >= self.island_score:
+            if score < 0:
+                pose, score = pose.flipped(), -score
+        else:
+            pose = self._orient(pose, pred, head)
+            score = self._island(fs, pose) if pose is not best[0] else score
+        res.pose, res.chosen, res.island = pose, chosen, score
         if res.kind == 'stereo':
             self.scales = (self.scales + [pose.scale])[-50:]
         M = self._to4(pose)
@@ -162,6 +186,22 @@ class PhoneTracker:
         res.world = Mw if head is not None else None
         self.prev2, self.prev = self.prev, (fs.t_ns, Mw)
         return res
+
+    def _island(self, fs: FrameSet, pose: Pose) -> float:
+        """Island evidence summed over the side cameras: + at the pose's +x end, - at -x,
+        0 unless at least one view shows a dip of island_dip grey levels."""
+        total, deepest = 0.0, 0.0
+        for k, cam in self.cams.items():
+            f = fs.frames.get(k)
+            if f is None:
+                continue
+            crop = rectify(f.image, cam, pose, self.size)
+            if crop is None:
+                continue
+            isl = island(crop)
+            total += isl.plus - isl.minus
+            deepest = max(deepest, isl.plus, isl.minus)
+        return total if deepest >= self.island_dip else 0.0
 
     def _stereo(self, cands):
         if any(k not in cands for k in SIDE):
