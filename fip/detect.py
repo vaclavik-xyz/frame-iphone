@@ -25,7 +25,7 @@ import numpy as np
 LEVELS = (100, 140, 180, 220)
 MIN_AREA = 250            # px: about a 160 mm phone at 1.5 m in the side cameras
 MAX_AREA = 120_000
-MIN_SOLIDITY = 0.88
+MIN_SOLIDITY = 0.80        # a thumb across the outline notches it (docs/detection.md)
 MAX_ASPECT = 4.0          # long/short side in the image (the phone is 2.1; foreshortening)
 
 

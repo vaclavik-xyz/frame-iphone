@@ -222,8 +222,28 @@ Left for later, and why:
   keeps thumbnails for it) and avahi publishing.
 - **ft-hands as input:** optional by design; not wired in. When the phone is lost the
   overlay hides after `--hold` (0.4 s).
-- **Edge-based quad detection** for a thumb across the outline and dim distant screens
-  (use-thumb 44%, still-headmove 1-3%).
+- **Dim distant screens while the head moves** (still-headmove 1-3%): the phone lying
+  ~0.7 m away is small and smears when the head turns. Edge-based quad detection (the
+  screen's dark border) is the next thing to try.
+
+### A thumb across the outline (same evening)
+
+A thumb across the screen notches the bright patch, and the patch failed the solidity
+test (0.88) although its convex hull is still a clean quad and the side lines are fitted
+only from outline points on the sides. Over the cuts, `MIN_SOLIDITY` 0.80 against 0.72:
+identical but for use-thumb (82% / 85% stereo); 0.80 is kept.
+
+| take | stereo, solidity 0.88 → 0.80 | jumps > 5 cm | world spread median / p90 (mm) |
+|---|---|---|---|
+| use-thumb | 44% → 82% | 0 of 73 | 5.8 / 230 (held) |
+| away | 25% → 84% | 0 of 42 | 1.9 / 3.6 |
+| landscape | 13% → 36% | 0 of 28 | 1.8 / 3.6 |
+| still-headstill | 47% → 54% (+32% one camera) | 0 of 64 | 1.6 / 3.7 |
+| light takes | unchanged (81-94%) | 0 | |
+| no lit screen (nophone, session 1) | 0% → 0% | | |
+
+Rectified crops of use-thumb and landscape (`tools/crops.py`) show the screen with the
+thumb over it in every posed set, island at the +x end.
 - **Camera timing** (the delay between a frame's timestamp and its exposure, and whether
   ft-camd's frames can be older than their stamps): needs a still phone with the head
   moving; `fip.live --log` records what the live tracker sees for it.
