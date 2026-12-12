@@ -79,3 +79,17 @@ def test_factory_calib_composition(tmp_path):
     np.testing.assert_allclose(r.origin, [0, 0, 0.1], atol=1e-12)
     np.testing.assert_allclose(l.origin, [-0.06, 0, 0.1], atol=1e-12)   # 60 mm head-left = -x
     np.testing.assert_allclose(r.R[:, 2], [0, 0, -1], atol=1e-12)       # looks forward
+
+
+def test_ring_source_ends_when_the_heartbeat_stops(tmp_path):
+    import struct
+    cams = {'slam_left': make_cam('slam_left')}
+    img = np.zeros((48, 64), np.uint8)
+    write_ring(tmp_path / 'ring', [(13, 64, 48, 0)], {0: (7, 1, img, None)})
+    with open(tmp_path / 'ring', 'r+b') as f:            # heartbeat 0: ft-camd exited
+        f.seek(40)
+        f.write(struct.pack('<Q', 0))
+    src = FtCamdSource(cams=cams, path=str(tmp_path / 'ring'), nodes={13: 'slam_left'})
+    t = time.monotonic()
+    assert list(src.sets(stale_s=0.3)) == []
+    assert time.monotonic() - t < 2.0

@@ -105,3 +105,11 @@ def test_clock_offset_interpolated(tmp_path):
     src = RecordingSource(str(tmp_path), cams=cams)
     # halfway through, the offset is halfway: 0.5 ms
     assert abs(src.read(0).frames['slam_left'].t_ns - (10_000_000_000 - 500_000)) < 1000
+
+
+def test_pose_history_keeps_only_recent_when_live():
+    h = PoseHistory(keep_s=1.0)
+    for i in range(1000):
+        h.add(i * 4_000_000, np.eye(4))            # 4 s at 250 Hz
+    assert h.t[-1] - h.t[0] <= 1.5e9
+    assert h.at(3_990_000_000 - 2_000_000) is not None and h.at(1_000_000_000) is None

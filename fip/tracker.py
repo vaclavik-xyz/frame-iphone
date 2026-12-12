@@ -67,7 +67,7 @@ class PhoneTracker:
     def __init__(self, cams: dict[str, Camera], size=DEFAULT_SIZE, max_miss=0.02,
                  scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
-                 island_score=80.0, island_dip=100.0):
+                 island_score=80.0, island_dip=100.0, full_res_every=3):
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
@@ -76,6 +76,8 @@ class PhoneTracker:
         self.mono_tilt_deg = mono_tilt_deg
         self.require_island = require_island
         self.island_score, self.island_dip = island_score, island_dip
+        self.full_res_every = full_res_every
+        self.lost = 0                              # sets in a row without a pose
         self.scales: list[float] = []
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
@@ -105,6 +107,12 @@ class PhoneTracker:
     # ---- one set
 
     def step(self, fs: FrameSet) -> Result:
+        res = self._step(fs)
+        if res.pose is None:
+            self.lost += 1
+        return res
+
+    def _step(self, fs: FrameSet) -> Result:
         self.n += 1
         res = Result(fs.t_ns)
         head = self._head_pose(fs)
@@ -132,9 +140,14 @@ class PhoneTracker:
                     if not full:
                         lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
                         roi = (lo[0], lo[1], hi[0], hi[1])
+            if roi is None:
+                # whole image: at half size, except every full_res_every-th set while nothing is
+                # tracked (a phone lying ~0.7 m away is too small at half size, docs/detection.md)
+                lost_turn = pred is None and self.lost % self.full_res_every == self.full_res_every - 1
+                kw['downscale'] = 1 if lost_turn else 2
             cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
             if roi is not None and not cands[k]:
-                cands[k] = find_candidates(f.image, self.masks[k])
+                cands[k] = find_candidates(f.image, self.masks[k], downscale=2)
         res.ncand = {k: len(v) for k, v in cands.items()}
 
         poses = self._stereo(cands)
@@ -184,6 +197,7 @@ class PhoneTracker:
             pose = self._orient(pose, pred, head)
             score = self._island(fs, pose) if pose is not best[0] else score
         res.pose, res.chosen, res.island = pose, chosen, score
+        self.lost = 0
         if res.kind == 'stereo':
             self.scales = (self.scales + [pose.scale])[-50:]
         M = self._to4(pose)

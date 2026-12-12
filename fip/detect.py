@@ -143,23 +143,24 @@ def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int 
         nrm = np.array([u[1], -u[0]])
         if (centre - a) @ nrm > 0:
             nrm = -nrm                             # outward
+        # all n profiles of this side at once: rows = profiles, columns = steps outward
+        p0 = a[None] + np.linspace(0.2, 0.8, n)[:, None] * (b - a)[None]               # (n,2)
+        xy = (p0[:, None, :] + steps[None, :, None] * nrm[None, None, :]).astype(np.float32)
+        prof = cv2.remap(img, xy[..., 0], xy[..., 1], cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE).astype(float)                    # (n, m)
+        q = prof.shape[1] // 4
+        inside = np.median(prof[:, :q], axis=1)
+        outside = np.median(prof[:, -q:], axis=1)
+        mid = (inside + outside) / 2
+        cross = (prof[:, :-1] >= mid[:, None]) & (prof[:, 1:] < mid[:, None])            # (n, m-1)
+        dist = np.where(cross, np.abs(steps[None, :-1]), np.inf)
+        j = np.argmin(dist, axis=1)
+        good = (inside - outside >= min_step) & np.isfinite(dist[np.arange(n), j])
         pts = []
-        for f in np.linspace(0.2, 0.8, n):
-            p0 = a + f * (b - a)
-            xy = (p0[None] + steps[:, None] * nrm[None]).astype(np.float32)
-            prof = cv2.remap(img, xy[:, 0:1], xy[:, 1:2], cv2.INTER_LINEAR,
-                             borderMode=cv2.BORDER_REPLICATE).ravel().astype(float)
-            inside = np.median(prof[: len(prof) // 4])
-            outside = np.median(prof[-len(prof) // 4:])
-            if inside - outside < min_step:
-                continue
-            mid = (inside + outside) / 2
-            below = np.nonzero((prof[:-1] >= mid) & (prof[1:] < mid))[0]
-            if len(below) == 0:
-                continue
-            j = below[np.argmin(np.abs(steps[below]))]          # the crossing nearest the old side
-            s0 = steps[j] + (prof[j] - mid) / (prof[j] - prof[j + 1]) * (steps[j + 1] - steps[j])
-            pts.append(p0 + s0 * nrm)
+        for i in np.nonzero(good)[0]:
+            jj = j[i]
+            s0 = steps[jj] + (prof[i, jj] - mid[i]) / (prof[i, jj] - prof[i, jj + 1]) * (steps[jj + 1] - steps[jj])
+            pts.append(p0[i] + s0 * nrm)
         if len(pts) < min_points:
             return None
         lines.append(cv2.fitLine(np.array(pts, np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel())
@@ -176,10 +177,23 @@ def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int 
 
 
 def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
-                    levels=LEVELS, close_px: int = 7, min_solidity: float = MIN_SOLIDITY) -> list[Candidate]:
+                    levels=LEVELS, close_px: int = 7, min_solidity: float = MIN_SOLIDITY,
+                    downscale: int = 1, min_area: float = MIN_AREA, refine: bool = True) -> list[Candidate]:
     """Lit-quad candidates in a grey image. roi: (x0, y0, x1, y1) to search only there.
     close_px: the closing kernel that fills the screen's content (icons, dark widgets);
     the tracker raises it, and lowers min_solidity, when it knows how big the screen is."""
+    if roi is None and downscale > 1 and min(img.shape) >= 400:
+        # the whole image: look at half size (4x fewer pixels), then put the corners back on
+        # the full-size edges (refine_edges below); a phone at 1.5 m still spans ~60 px there
+        small = cv2.resize(img, (img.shape[1] // downscale, img.shape[0] // downscale), interpolation=cv2.INTER_AREA)
+        ms = None if mask is None else cv2.resize(mask, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST)
+        out = find_candidates(small, ms, None, levels, max(3, close_px // downscale), min_solidity,
+                              downscale=1, min_area=MIN_AREA / downscale ** 2, refine=False)
+        for cand in out:
+            cand.corners = refine_edges(img, (cand.corners + 0.5) * downscale - 0.5)
+            cand.centre = cand.corners.mean(axis=0)
+            cand.area *= downscale ** 2
+        return out
     x0 = y0 = 0
     sub = img
     if roi is not None:
@@ -204,7 +218,7 @@ def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
         cs, _ = cv2.findContours(bw, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for c in cs:
             area = cv2.contourArea(c)
-            if not MIN_AREA <= area <= MAX_AREA:
+            if not min_area <= area <= MAX_AREA:
                 continue
             hull_area = cv2.contourArea(cv2.convexHull(c))
             solidity = area / max(hull_area, 1.0)
@@ -235,9 +249,10 @@ def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
                 mean_ring=float(roi_img[ring].mean()) if ring.any() else 0.0,
                 sat=float((inside >= 250).mean())))
     out = _merge(found)
-    for cand in out:
-        cand.corners = refine_edges(img, cand.corners)
-        cand.centre = cand.corners.mean(axis=0)
+    if refine:
+        for cand in out:
+            cand.corners = refine_edges(img, cand.corners)
+            cand.centre = cand.corners.mean(axis=0)
     return out
 
 

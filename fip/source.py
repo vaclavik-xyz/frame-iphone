@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import threading
 from dataclasses import dataclass, field
 from typing import Iterator, Optional, Protocol
 
@@ -56,24 +57,33 @@ class PoseHistory:
 
     MAX_GAP_NS = 50_000_000
 
-    def __init__(self):
+    def __init__(self, keep_s: float = 0.0):
+        """keep_s: if set, a live history keeps only the last keep_s seconds."""
         self.t: list[int] = []
         self.M: list[np.ndarray] = []
+        self.keep_ns = int(keep_s * 1e9)
+        self.lock = threading.Lock()
 
     def add(self, t_ns: int, M: np.ndarray) -> None:
-        if self.t and t_ns <= self.t[-1]:
-            return
-        self.t.append(int(t_ns))
-        self.M.append(np.asarray(M, float))
+        with self.lock:
+            if self.t and t_ns <= self.t[-1]:
+                return
+            self.t.append(int(t_ns))
+            self.M.append(np.asarray(M, float))
+            if self.keep_ns and len(self.t) > 64 and self.t[-1] - self.t[0] > 1.5 * self.keep_ns:
+                cut = bisect.bisect(self.t, self.t[-1] - self.keep_ns)
+                del self.t[:cut], self.M[:cut]
 
     def at(self, t_ns: int) -> Optional[np.ndarray]:
-        i = bisect.bisect(self.t, t_ns)
-        if i == 0 or i >= len(self.t):
-            return None
-        t0, t1 = self.t[i - 1], self.t[i]
-        if t1 - t0 > self.MAX_GAP_NS:
-            return None
-        return interp_pose(self.M[i - 1], self.M[i], (t_ns - t0) / (t1 - t0))
+        with self.lock:
+            i = bisect.bisect(self.t, t_ns)
+            if i == 0 or i >= len(self.t):
+                return None
+            t0, t1 = self.t[i - 1], self.t[i]
+            if t1 - t0 > self.MAX_GAP_NS:
+                return None
+            A, B = self.M[i - 1], self.M[i]
+        return interp_pose(A, B, (t_ns - t0) / (t1 - t0))
 
     @classmethod
     def from_jsonl(cls, path: str) -> 'PoseHistory':

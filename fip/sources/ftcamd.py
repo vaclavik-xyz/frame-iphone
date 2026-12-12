@@ -144,14 +144,20 @@ class FtCamdSource:
         return CameraFrame(cid, img, t, cam, pose, rc.dark,
                            dict(frame=n, capture_raw_ns=cap, dqbuf_ns=dq, publish_ns=pub, v4l2_seq=vseq))
 
-    def sets(self) -> Iterator[FrameSet]:
+    def sets(self, stale_s: float = 3.0) -> Iterator[FrameSet]:
         """A set whenever both side cameras have a new frame within pair_ms of each other,
-        with the newest frame of every other camera."""
+        with the newest frame of every other camera. Ends when the ring's heartbeat has been
+        stale for stale_s: ft-camd stopped, or restarted with a new ring (open a new source)."""
         last = {}
+        stale_since = None
         while True:
             if not self.alive(2.0):
+                stale_since = stale_since or time.monotonic()
+                if time.monotonic() - stale_since > stale_s:
+                    return
                 time.sleep(0.2)
                 continue
+            stale_since = None
             raw_minus_mono = (time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
                               - time.clock_gettime_ns(time.CLOCK_MONOTONIC))
             frames = {}

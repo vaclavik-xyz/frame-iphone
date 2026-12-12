@@ -69,3 +69,13 @@ def test_edges_do_not_depend_on_the_threshold():
     assert d.max() < 1.0, d
     e = np.linalg.norm(a[0].corners[:, None] - truth[None], axis=2).min(axis=1)
     assert e.max() < 1.5, e
+
+
+def test_half_size_search_lands_on_the_full_size_edges():
+    img = np.full((800, 900), 50, np.uint8)
+    truth = rounded_rect(img, (430, 380), (170, 80), 31, 8, 250)
+    img = cv2.GaussianBlur(img, (0, 0), 1.0)
+    cs = find_candidates(img, downscale=2)
+    assert len(cs) == 1
+    d = np.linalg.norm(cs[0].corners[:, None] - truth[None], axis=2).min(axis=1)
+    assert d.max() < 1.0, d
