@@ -57,12 +57,13 @@ def _closest_point(o1, d1, o2, d2):
 class PhoneTracker:
     def __init__(self, cams: dict[str, Camera], size=DEFAULT_SIZE, max_miss=0.02,
                  scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
-                 window_px=60):
+                 window_px=60, mono_tilt_deg=25.0):
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
         self.max_miss, self.scale_range, self.max_rms = max_miss, scale_range, max_rms
         self.gate_m, self.full_every, self.window_px = gate_m, full_every, window_px
+        self.mono_tilt_deg = mono_tilt_deg
         self.scales: list[float] = []
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
@@ -136,12 +137,16 @@ class PhoneTracker:
 
         if pred is not None:
             near = [p for p in poses if np.linalg.norm(p[0].t - pred[:3, 3]) < self.gate_m]
+            if res.kind == 'mono':
+                # one camera: the planar tilt ambiguity; the normal must agree with the prediction
+                near = [p for p in near if p[0].R[:, 2] @ pred[:3, 2] > np.cos(np.radians(self.mono_tilt_deg))]
             if not near:
                 if res.kind == 'mono':
                     res.kind = 'none'
                     return res
                 near = poses                            # a stereo pose far from the prediction: re-acquire
-            best = min(near, key=lambda p: np.linalg.norm(p[0].t - pred[:3, 3]))
+            best = min(near, key=lambda p: np.linalg.norm(p[0].t - pred[:3, 3])
+                       + 0.001 * np.degrees(np.arccos(np.clip(p[0].R[:, 2] @ pred[:3, 2], -1, 1))))
         else:
             best = min(poses, key=lambda p: p[0].rms_rad + 0.01 * abs(p[0].scale - 1.0))
         pose, chosen = best

@@ -192,4 +192,11 @@ def mono_poses(cam: Camera, corners: np.ndarray, size=DEFAULT_SIZE, scale=1.0) -
                 continue
             Rf, tf, _, rms = fit(model, np.roll(rays, -start, axis=0), np.repeat(cam.origin[None], 4, 0), R, t)
             out.append(Pose(Rf, tf, scale, rms, 1))
-    return sorted(out, key=lambda p: p.rms_rad)
+    # the two corner starts give each IPPE tilt twice (once per end on top): keep the best
+    # pose per distinct normal, so a caller taking the first two gets both tilts
+    out.sort(key=lambda p: p.rms_rad)
+    kept: list[Pose] = []
+    for p in out:
+        if all(p.R[:, 2] @ q.R[:, 2] < np.cos(np.radians(2.0)) for q in kept):
+            kept.append(p)
+    return kept
