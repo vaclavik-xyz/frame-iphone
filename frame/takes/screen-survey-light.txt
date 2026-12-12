@@ -1,0 +1,11 @@
+# Phase 1, step 1, second session: the lit screen with LIGHT content.
+# The first session (2026-12-12 17:15) had a black image on the phone in takes 2-6,
+# so those are the dark-screen case; these are the bright one.
+# name|seconds|instruction
+light-auto-near|20|SVĚTLÁ domovská obrazovka (žádný černý obrázek), jas AUTOMATICKÝ. Na výšku asi 30 cm před obličejem, pomalu natáčej vlevo-vpravo, nahoru-dolů a v rovině displeje.
+light-auto-far|20|SVĚTLÁ domovská obrazovka, jas AUTOMATICKÝ. Natažená ruka (asi 60 cm), natáčej stejně.
+light-max-near|20|SVĚTLÁ domovská obrazovka, jas na MAXIMUM. Asi 30 cm, natáčej.
+light-max-far|20|SVĚTLÁ domovská obrazovka, jas na MAXIMUM. Natažená ruka, natáčej.
+use-thumb|25|Jas automatický, běžné aplikace. V jedné ruce palcem scrolluj a ťukej, občas pohni hlavou.
+landscape|20|Jas automatický, video nebo fotka NA ŠÍŘKU, obouruč. Pomalu natáčej.
+away|15|Negativní vzorek: telefon zamkni (zhasnutý displej) a drž ho v ruce, pak ho otoč displejem od sebe.

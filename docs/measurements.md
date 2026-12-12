@@ -19,8 +19,36 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   headset idle. Every pose was invalid (tracking result 101) because nobody wore it.
   **Unverified** worn.
 
-## iPhone 17 Pro Max screen
+## Session 1 (2026-12-12 17:15, `frame/takes/screen-survey.txt`, 15 sets/s, with dark frames)
 
-**Unverified.** Step 1 recordings (docs/recording.md, `frame/takes/screen-survey.txt`)
-are pending. The screen size will be measured from two-camera fits (the scale fit in
-docs/phone-screen-reuse.md) and checked against 2868x1320 px at 460 ppi.
+- **Takes 1-5 complete:** 208-301 sets each, none dropped; 3932 of 3932 head poses
+  valid in take 1. Each set had 8 cameras (4 bright, 4 dark).
+- **Takes 2-6 show a black full-screen image, not the home screen** the take names say
+  (the user's report; each take has a `labels.json` saying so). They are the dark-screen
+  case.
+- **Take 6 stopped after 5 s:** vrcompositor was killed with SIGXCPU (a realtime thread
+  over its CPU-time limit; systemd-coredump, 17:17:46) and SteamVR quit everything
+  ("Compositor exited unexpectedly"). Before it XRService logged "Group write was late"
+  and "Buffer is older than 250 ms". That message came 20 times in the 2.75 min of
+  recording against 6 times in the 75 min before. **Likely, not proven:** our recording
+  load (about 83 MB/s of writes, ft-camd copying dark frames too) helped cause it. The
+  earlier vrcompositor crashes in coredumpctl (2026-11-01 to 12-03) were SIGSEGV, not
+  SIGXCPU. Recording now defaults to no dark frames and the second session uses 10 sets/s
+  (about 28 MB/s).
+- **Dark frames show nothing useful:** in three sampled sets the side cameras' dark
+  frames peaked at 11-21 of 255 (mean 3.6). Neither the phone nor the laptop screens
+  stand out. The two upper cameras' dark frames had identical statistics in all three
+  sets (max 221-227, mean 0.33-0.48), which suggests one buffer published for both.
+  Not investigated, since they are not used.
+- **The phone with a black screen is still visible** in the side cameras as a rounded
+  rectangle: dark glass against hand and sleeve, with a bright specular area on part of
+  the glass (most likely the headset's own IR illuminators reflected, **unverified**). So
+  brightness thresholding finds only part of it; the outline is an edge. About 100 px
+  long at arm's length in slam_left (take 3, set 150). Laptop screens in the same frames
+  are bright with readable content, so these cameras see display light.
+
+## iPhone 17 Pro Max screen with light content
+
+**Unverified.** Session 2 (`frame/takes/screen-survey-light.txt`) is pending. The screen
+size will be measured from two-camera fits (docs/phone-screen-reuse.md) and checked
+against 2868x1320 px at 460 ppi.

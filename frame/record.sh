@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Record one take on the Steam Frame: the tracking cameras' frame sets (with the dark
-# exposures), the head pose log, the factory calibration and a meta.json.
+# Record one take on the Steam Frame: the tracking cameras' frame sets, the head pose log,
+# the factory calibration and a meta.json.
 #
 # usage: frame/record.sh NAME SECONDS [NOTE...]
 #   env: FIP_REC_ROOT (default ~/frame-iphone-rec), FIP_KEEP_CAMD=1 (leave our ft-camd running),
-#        FIP_RECORD_HZ=N (at most N sets a second; unset: every set, about 165 MB/s with dark frames)
+#        FIP_RECORD_HZ=N (at most N sets a second; unset: every set, about 83 MB/s at 30 sets/s),
+#        FIP_DARK=1 (also the near-black exposures, twice the data; they showed nothing of
+#        the phone in the 2026-12-12 survey, docs/measurements.md)
 #
 # Today the frames come from Frametop's ft-camd and ft-hands --record-only (the recording
 # format is Frametop's FHSET01, read by fip/sources/recording.py). Nothing is installed:
@@ -38,17 +40,19 @@ pgrep -x vrserver >/dev/null || die "SteamVR is not running"
 mkdir -p "$root" && chmod 700 "$root"
 mkdir -m 700 "$dir"
 
-# --- the camera broker: ours with dark frames, unless Frametop's own is already running
+# --- the camera broker: ours, unless Frametop's own is already running
+camd_args=(--status 5)
+[ "${FIP_DARK:-0}" = 1 ] && camd_args+=(--with-dark)
 started_camd=0
 if systemctl --user is-active -q frametop-camd.service; then
-  camd_src="frametop-camd.service (no dark frames)"
+  camd_src="frametop-camd.service"
 elif systemctl --user is-active -q fip-camd.service; then
-  camd_src="fip-camd (ft-camd --with-dark)"
+  camd_src="fip-camd (already running: $(systemctl --user show -p ExecStart --value fip-camd.service | grep -o -- '--with-dark' || echo 'no dark frames'))"
 else
   systemd-run --user --quiet --collect --unit=fip-camd \
-    --description="frame-iphone: ft-camd with dark frames" "$camd" --with-dark --status 5
+    --description="frame-iphone: ft-camd for a recording" "$camd" "${camd_args[@]}"
   started_camd=1
-  camd_src="fip-camd (ft-camd --with-dark)"
+  camd_src="fip-camd (ft-camd ${camd_args[*]})"
 fi
 
 # A signal to in-box doesn't reach the program in the container (they share process ids),
