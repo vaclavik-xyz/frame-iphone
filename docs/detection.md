@@ -134,3 +134,37 @@ What the numbers say:
   cameras see looks like the back of the phone with its camera plateau; to be checked.
 - Held-in-hand world spread is the hand's own motion, not noise; jitter while held needs
   a filter and the per-camera timing check (take A with the head moving).
+
+### Second pass: stereo through the other camera's edges (same day)
+
+When one side camera has a whole candidate and the other sees the screen broken up (dark
+widgets, a hand across an end), the tracker now makes a one-camera hypothesis with the
+learned size, projects it into the other camera, and accepts it only if that camera shows
+a real step from screen to surroundings on all four sides (12 of 16 profiles per side,
+at least 40 grey levels; `fip.detect.find_edges`). The two cameras' corners then go into
+the normal stereo fit. A first version that accepted the projected corners when no edges
+were found confirmed its own hypothesis (fitted size stuck at the starting 0.900) and
+produced poses up to 1.3 m off in takes without a lit screen; requiring the edges removed
+them.
+
+| take | stereo (first pass → now) | world spread median / p90 (mm) |
+|---|---|---|
+| light-auto-near | 94% → 94% | 20.8 / 43.4 |
+| light-auto-far | 55% → 91% | 72.3 / 191 |
+| light-max-near | 60% → 75% | 9.8 / 140 |
+| light-max-far | 78% → 79% | 1.2 / 171 |
+| use-thumb | 30% → 43% | 10.0 / 228 |
+| landscape (screen to the user, home screen) | 0% → 12% | 2.1 / 2.4 |
+| away (screen off, back turned) | 0% → 39% | 1.3 / 2.4 |
+| nophone, auto-near (session 1, dark screen) | 0% → 0% | - |
+| auto-far (session 1, black image) | 0% → 4% | 2.8 / 506 |
+| still-headstill | 66% → 66% | 1.1 / 3.3 |
+| still-headmove | 2% → 3% | 16.6 / 774 |
+
+- **"away" is the phone's back.** The overlays show the bright case with the camera
+  plateau; the pose is the phone's, with the normal on the wrong side. This is the
+  front/back identity check of step 5, now needed: without it a turned-away phone gets a
+  screen drawn on its back.
+- **Not explained yet:** session 1's auto-far (black image) gives 4% stereo with a large
+  spread, and still-headmove stays at 3% with outliers to 1.3 m. Both need a look at the
+  overlays before the next change.

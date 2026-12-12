@@ -123,6 +123,14 @@ def fit_quad(contour: np.ndarray):
 def refine_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int = 16):
     """Corners after moving each side to its half-level crossing, or the input if that fails.
     half: profile half-length in px (clipped to a third of the shorter side)."""
+    out = find_edges(img, corners, half, n)
+    return corners if out is None else out
+
+
+def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int = 16,
+               min_points: int = 5, min_step: float = 20.0):
+    """Like refine_edges, but None unless all four sides were found: at least min_points of
+    the n profiles across each side step down by min_step or more from inside to outside."""
     c = clockwise(corners.astype(float))
     centre = c.mean(axis=0)
     sides = np.linalg.norm(c - np.roll(c, -1, axis=0), axis=1)
@@ -143,7 +151,7 @@ def refine_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: in
                              borderMode=cv2.BORDER_REPLICATE).ravel().astype(float)
             inside = np.median(prof[: len(prof) // 4])
             outside = np.median(prof[-len(prof) // 4:])
-            if inside - outside < 20:
+            if inside - outside < min_step:
                 continue
             mid = (inside + outside) / 2
             below = np.nonzero((prof[:-1] >= mid) & (prof[1:] < mid))[0]
@@ -152,18 +160,18 @@ def refine_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: in
             j = below[np.argmin(np.abs(steps[below]))]          # the crossing nearest the old side
             s0 = steps[j] + (prof[j] - mid) / (prof[j] - prof[j + 1]) * (steps[j + 1] - steps[j])
             pts.append(p0 + s0 * nrm)
-        if len(pts) < 5:
-            return corners
+        if len(pts) < min_points:
+            return None
         lines.append(cv2.fitLine(np.array(pts, np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel())
     out = []
     for k in range(4):
         q = _line_intersect(lines[k - 1], lines[k])
         if q is None:
-            return corners
+            return None
         out.append(q)
     out = np.array(out)
     if np.max(np.linalg.norm(out - c, axis=1)) > half * 1.5:
-        return corners
+        return None
     return clockwise(out)
 
 

@@ -20,10 +20,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+import cv2
 import numpy as np
 
 from .camera import Camera
-from .detect import Candidate, find_candidates
+from .detect import Candidate, find_candidates, find_edges
 from .geom import angle_deg
 from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
 from .source import FrameSet
@@ -126,6 +127,8 @@ class PhoneTracker:
         res.ncand = {k: len(v) for k, v in cands.items()}
 
         poses = self._stereo(cands)
+        if not poses:
+            poses = self._cross(cands, fs)
         if poses:
             res.kind = 'stereo'
         elif pred is not None:
@@ -177,6 +180,58 @@ class PhoneTracker:
                     continue
                 out.append((p, {'slam_left': a, 'slam_right': b}))
         return out
+
+    def _cross(self, cands, fs):
+        """Stereo from a whole candidate in one camera: a pose hypothesis with the learned
+        size, projected into the other camera, whose edges are then found there by
+        refine_edges. Works when the other camera sees the screen broken up (dark widgets,
+        a hand across an end) so that it has no whole candidate of its own."""
+        if any(k not in self.cams or k not in fs.frames for k in SIDE):
+            return []
+        scale = float(np.median(self.scales)) if self.scales else 0.9
+        out = []
+        for ka in SIDE:
+            kb = SIDE[1] if ka == SIDE[0] else SIDE[0]
+            A, B = self.cams[ka], self.cams[kb]
+            img_b = fs.frames[kb].image
+            for c in cands.get(ka, []):
+                if c.mean_in < 150:
+                    continue
+                for hyp in mono_poses(A, c.corners, self.size, scale)[:2]:
+                    uv, depth = B.project(hyp.corners(self.size))
+                    if (depth < 0.05).any():
+                        continue
+                    if (uv < 2).any() or (uv[:, 0] > B.width - 3).any() or (uv[:, 1] > B.height - 3).any():
+                        continue
+                    if not self._lit(img_b, uv):
+                        continue
+                    # every side must be a real step from screen to surroundings in this
+                    # camera (12 of 16 profiles), else the hypothesis is only confirming itself
+                    ref = find_edges(img_b, uv, half=12.0, min_points=12, min_step=40.0)
+                    if ref is None:
+                        continue
+                    pa, pb = (c.corners, ref) if ka == SIDE[0] else (ref, c.corners)
+                    p = stereo_pose(self.cams[SIDE[0]], pa, self.cams[SIDE[1]], pb, self.size)
+                    if p is None or not self.scale_range[0] < p.scale < self.scale_range[1] or p.rms_rad > self.max_rms:
+                        continue
+                    other = Candidate(ref, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    out.append((p, {ka: c, kb: other}))
+        return out
+
+    @staticmethod
+    def _lit(img, uv) -> bool:
+        """Is the quad uv brighter inside than in a band around it (a lit screen there)?"""
+        q = np.round(uv).astype(np.int32)
+        x0, y0 = np.maximum(q.min(axis=0) - 15, 0)
+        x1, y1 = np.minimum(q.max(axis=0) + 15, [img.shape[1] - 1, img.shape[0] - 1])
+        sub = img[y0:y1 + 1, x0:x1 + 1]
+        m = np.zeros(sub.shape, np.uint8)
+        cv2.fillPoly(m, [q - [x0, y0]], 1)
+        ring = (cv2.dilate(m, np.ones((15, 15), np.uint8)) > 0) & (m == 0)
+        if m.sum() < 50 or not ring.any():
+            return False
+        inside = sub[m > 0]
+        return float(np.median(inside)) > max(120.0, float(np.median(sub[ring])) + 40.0)
 
     def _mono(self, cands, pred):
         scale = float(np.median(self.scales)) if self.scales else 1.0
