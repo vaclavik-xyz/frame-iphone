@@ -143,7 +143,8 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
 - **The overlay program** (`frame/live.sh --no-mirror`): starts, creates the overlay,
   imports the test card through shared DMA-BUFs without an error, reads ft-camd's ring
   (28 sets in the first 5 s with the cameras idling, none with a phone) and stops
-  cleanly on SIGINT, leaving no ft-camd running. Tracker steps there took 63 ms median;
+  cleanly on SIGINT, leaving no ft-camd running. Tracker steps there took 63 ms median
+  (78 ms p90, from its status line);
   after the half-size search, offline steps take 24-31 ms median on the Frame
   (light-auto-near and nophone cuts; p90 39-61 ms).
 - After the half-size search and the vectorised edges, the same smoke test (cameras
