@@ -27,6 +27,27 @@ real phone is, posed in 6DoF, while touching the real glass.
 - `~/Projects/framevision` (our repo): reads the Arcturus buffers via pidfd_getfd + vb2
   tracepoints; pixel-layout notes in its NOTES.md.
 
+## Architecture (decided 2026-12-12)
+
+The project must not depend on Frametop. Frametop is what runs on our headset today,
+so it is the first backend, not a requirement.
+
+- **Camera source interface** (`fip/source.py`). The tracker reads cameras only
+  through a small interface. Each frame carries the image, a timestamp, the camera id,
+  that camera's intrinsics and extrinsics (head frame), and the head pose at the moment
+  the frame was taken. Three implementations:
+  1. `ft-camd`: reads Frametop's shared-memory ring (`FHRING01`). Used now.
+  2. Recording replay: reads recorded frame sets plus the pose log, for offline
+     evaluation. Same frames run after run.
+  3. Later, our own reader built on `~/Projects/framevision` (pidfd_getfd + vb2
+     tracepoints), which removes the Frametop dependency.
+- **Head pose** comes from our own OpenVR pose logger (`frame/poselog`), not from
+  Frametop. Each frame's pose is interpolated from the log at the frame's time.
+- **Hand pose from `ft-hands` is an optional input.** It may narrow the search to the
+  area near the hand, and it may be the fallback when the phone is lost. The tracker
+  must work without it, from screen detection alone, and the offline evaluation runs
+  both ways.
+
 ## Phases
 
 0. Panel attached to the hand (ft-hands palm pose + fixed offset), video from UxPlay as
