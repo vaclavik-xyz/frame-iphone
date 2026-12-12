@@ -248,3 +248,33 @@ identical but for use-thumb (82% / 85% stereo); 0.80 is kept.
 
 Rectified crops of use-thumb and landscape (`tools/crops.py`) show the screen with the
 thumb over it in every posed set, island at the +x end.
+
+### Where to draw: anchored to the island (same evening)
+
+The detected outline is 141-151 mm long against the display's 158.4 mm, and its centre
+is therefore not the display's. `tools/island_position.py` measures the island's centre
+below the detected top (+x) edge (`fip.identity.island_from_edge`, exact fisheye
+rectification at 4 px/mm):
+
+| take | island centre below the detected top edge (mm, p10 / median / p90) | outline length |
+|---|---|---|
+| light-auto-near | 6.3 / 6.7 / 7.0 | 143.5 |
+| light-auto-far | 5.8 / 6.2 / 6.6 | 146.0 |
+| light-max-near | 5.4 / 6.1 / 6.3 | 145.0 |
+| light-max-far | 6.9 / 7.1 / 7.3 (5 views) | 141.6 |
+| use-thumb | 5.5 / 5.9 / 6.3 | 146.6 |
+| landscape | 5.7 / 5.9 / 6.1 | 146.0 |
+| away | 5.6 / 5.8 / 6.1 | 145.9 |
+
+From iOS's layout the island's centre is about 4.9 mm below the display's top edge
+(**unverified** for this model, `ISLAND_FROM_TOP_MM`). Then the detected top edge sits
+about 1-2 mm inside the display's, as the sides do (short side 69-72.8 mm against 72.9),
+and the rest of the shortfall, 8-14 mm, is at the bottom (a darker dock, **unverified**).
+`fip.live` therefore places the display's top edge 4.9 mm above the island (running
+median of the tracker's measurements, every 5th posed set) and hangs the full 158.4 mm
+below it, instead of centring on the outline. `--island-from-top` and `--nudge` adjust
+it in the live test.
+
+An earlier version of these crops used a homography from the four corners; in the side
+cameras that bends the inside by about a millimetre (the island measured 1.1 mm off in
+a rendered test), so `rectify` now projects every crop pixel through the fisheye model.

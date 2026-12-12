@@ -39,3 +39,15 @@ def overlay_matrix(phone_world: np.ndarray, landscape: bool, world_up=(0.0, 1.0,
 
 def overlay_width(landscape: bool) -> float:
     return SCREEN_M[0] if landscape else SCREEN_M[1]
+
+
+def anchored_offset(detected_long_m: float, island_mm, island_from_top_mm: float) -> float:
+    """Shift (m, along the phone's +x) from the detected rectangle's centre to the display's.
+
+    The display's top edge is placed island_from_top_mm above the island's centre, and the
+    display hangs SCREEN_M[0] below it. island_mm (the island's centre below the detected
+    +x edge) unknown: the detected top edge is taken as the display's (what the recordings
+    suggest, docs/detection.md)."""
+    gap = 0.0 if island_mm is None else (island_from_top_mm - island_mm) / 1000.0
+    top = detected_long_m / 2 + gap
+    return top - SCREEN_M[0] / 2

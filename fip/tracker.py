@@ -30,7 +30,7 @@ import numpy as np
 from .camera import Camera
 from .detect import Candidate, find_candidates, find_edges
 from .geom import angle_deg
-from .identity import island, rectify
+from .identity import island, island_from_edge, rectify
 from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
 from .source import FrameSet
 
@@ -48,6 +48,7 @@ class Result:
     island: float = 0.0                   # summed island evidence, + at the pose's +x end
     island_turned: bool = False           # the island turned the pose 180° from what the
                                           # prediction (continuity) would have chosen
+    island_mm: Optional[float] = None     # running median: island centre below the pose's +x edge
 
 
 def _closest_point(o1, d1, o2, d2):
@@ -78,6 +79,9 @@ class PhoneTracker:
         self.island_score, self.island_dip = island_score, island_dip
         self.full_res_every = full_res_every
         self.lost = 0                              # sets in a row without a pose
+        self.island_mm: list[float] = []           # recent island_from_edge measurements
+        self.island_every = 5                      # measure it every 5th posed set (4 px/mm crops)
+        self.posed = 0
         self.scales: list[float] = []
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
@@ -198,6 +202,15 @@ class PhoneTracker:
             score = self._island(fs, pose) if pose is not best[0] else score
         res.pose, res.chosen, res.island = pose, chosen, score
         self.lost = 0
+        self.posed += 1
+        if score >= self.island_score and self.posed % self.island_every == 0:
+            for k, cam in self.cams.items():
+                f = fs.frames.get(k)
+                d = island_from_edge(f.image, cam, pose, self.size) if f is not None else None
+                if d is not None:
+                    self.island_mm = (self.island_mm + [d])[-25:]
+        if self.island_mm:
+            res.island_mm = float(np.median(self.island_mm))
         if res.kind == 'stereo':
             self.scales = (self.scales + [pose.scale])[-50:]
         M = self._to4(pose)

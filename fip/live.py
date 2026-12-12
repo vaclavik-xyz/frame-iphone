@@ -25,7 +25,8 @@ import time
 import numpy as np
 
 from . import factory_calib
-from .display import overlay_matrix, overlay_width
+from .display import anchored_offset, overlay_matrix, overlay_width
+from .identity import ISLAND_FROM_TOP_MM
 from .filter import PoseFilter
 from .source import PoseHistory
 from .sources.ftcamd import FtCamdSource
@@ -80,6 +81,7 @@ class Live:
         self.filter = PoseFilter()
         self.lock = threading.Lock()
         self.seen_ns = 0
+        self.offset_x = 0.0
         self.stats = dict(sets=0, posed=0, step_ms=[], kinds={})
         self.stop = False
         self.mirror = None
@@ -129,6 +131,8 @@ class Live:
                         st['posed'] += 1
                         self.filter.update(r.t_ns / 1e9, r.world)
                         self.seen_ns = r.t_ns
+                        self.offset_x = anchored_offset(tracker.size[0] * r.pose.scale, r.island_mm,
+                                                        self.a.island_from_top)
                 if self.logf and r.world is not None:
                     p = r.world[:3, 3]
                     self.logf.write('%d,%s,%.5f,%.5f,%.5f,%.1f,%.2f\n' % (r.t_ns, r.kind, *p, r.island, ms))
@@ -160,7 +164,7 @@ class Live:
                 fresh = t - self.seen_ns < self.a.hold * 1e9
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
             if show:
-                O = overlay_matrix(M, landscape)
+                O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
                 self.ov.setOverlayWidthInMeters(self.handle, overlay_width(landscape))
                 self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(O))
             if show != shown:
@@ -198,6 +202,9 @@ def main():
     ap.add_argument('--no-mirror', action='store_true', help='no AirPlay: draw a test card')
     ap.add_argument('--test-pattern', action='store_true',
                     help='draw the test card instead of the mirror (frames are still read)')
+    ap.add_argument('--island-from-top', type=float, default=ISLAND_FROM_TOP_MM,
+                    help="the island's centre below the display's top edge, mm (unverified default)")
+    ap.add_argument('--nudge', type=float, default=0.0, help='extra shift towards the top, mm')
     ap.add_argument('--log')
     a = ap.parse_args()
     app = Live(a)

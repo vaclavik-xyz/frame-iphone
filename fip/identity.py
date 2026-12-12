@@ -19,28 +19,38 @@ import cv2
 import numpy as np
 
 from .camera import Camera
-from .pose import Pose, model_corners
+from .pose import Pose
 
 PX_PER_MM = 1.0
 
 
-def rectify(img: np.ndarray, cam: Camera, pose: Pose, size, margin_mm: float = 0.0):
+def rectify(img: np.ndarray, cam: Camera, pose: Pose, size, margin_mm: float = 0.0, last_mm: float = 0.0):
     """Upright crop of the fitted rectangle (grown by margin), or None if not in front of
-    the camera. Long axis horizontal, model +x to the right, model +y up."""
+    the camera. Long axis horizontal, model +x to the right, model +y up. Every crop pixel
+    is a point on the rectangle's plane projected through the camera's own (fisheye) model:
+    a homography from the four corners bends the inside by about a millimetre in these
+    cameras (tests/test_tracker.py). last_mm > 0: only the last last_mm of the crop at the
+    +x end (same scale and columns as the right end of the full crop)."""
     L, S = size[0] * pose.scale, size[1] * pose.scale
     m = margin_mm / 1000
-    pts = model_corners((L + 2 * m, S + 2 * m)) @ pose.R.T + pose.t
-    uv, depth = cam.project(pts)
-    if (depth <= 0.05).any():
-        return None
     w = int(round((L + 2 * m) * 1000 * PX_PER_MM))
     h = int(round((S + 2 * m) * 1000 * PX_PER_MM))
     if w < 20 or h < 10:
         return None
-    # model_corners order: (-L,+S), (+L,+S), (+L,-S), (-L,-S)
-    dst = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32)
-    H = cv2.getPerspectiveTransform(uv.astype(np.float32), dst)
-    return cv2.warpPerspective(img, H, (w, h), flags=cv2.INTER_LINEAR)
+    # pixel (u, v) -> model (x, y): x from -L/2-m to +L/2+m, y from +S/2+m (top row) down
+    xs = (np.arange(w) + 0.5) / w * (L + 2 * m) - (L / 2 + m)
+    if last_mm > 0:
+        xs = xs[-int(round(last_mm * PX_PER_MM)):]
+        w = len(xs)
+    ys = (S / 2 + m) - (np.arange(h) + 0.5) / h * (S + 2 * m)
+    X, Y = np.meshgrid(xs, ys)
+    pts = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], axis=1) @ pose.R.T + pose.t
+    uv, depth = cam.project(pts)
+    if (depth <= 0.05).any():
+        return None
+    mapx = uv[:, 0].reshape(h, w).astype(np.float32)
+    mapy = uv[:, 1].reshape(h, w).astype(np.float32)
+    return cv2.remap(img, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
 
 @dataclass
@@ -76,3 +86,47 @@ def island(crop: np.ndarray, near_mm: float = 2.0, far_mm: float = 10.0) -> Isla
     plus, lp = _dip(crop[:, w - b:w - a])
     minus, lm = _dip(crop[:, a:b])
     return Island(plus, minus, max(lp, lm))
+
+
+# The island's centre below the display's top edge: 11 pt inset plus half its 37.33 pt
+# height, at 3 px per pt and 460 ppi (iOS layout figures for the Pro models, from memory:
+# **unverified** for the 17 Pro Max). docs/detection.md uses it to anchor the drawn screen.
+ISLAND_FROM_TOP_MM = 4.9
+
+
+def island_from_edge(img, cam, pose, size, ppm: float = 4.0, margin_mm: float = 6.0):
+    """mm from the fitted rectangle's +x edge (inward) to the island's centre, or None.
+    Measured on an upright crop at ppm px/mm grown by margin_mm: in the middle rows
+    (|y| < 4 mm) the darkness-weighted centre of the dip within 14 mm of the edge."""
+    global PX_PER_MM
+    old, PX_PER_MM = PX_PER_MM, ppm
+    try:
+        crop = rectify(img, cam, pose, size, margin_mm=margin_mm, last_mm=margin_mm + 31.0)
+    finally:
+        PX_PER_MM = old
+    if crop is None:
+        return None
+    h, w = crop.shape
+    mid = crop[int(h / 2 - 4 * ppm):int(h / 2 + 4 * ppm)].astype(float)
+    col = np.percentile(mid, 20, axis=0)
+    edge = w - margin_mm * ppm
+    lo, hi = int(edge - 14 * ppm), int(edge)
+    ref = col[int(edge - 30 * ppm):int(edge - 16 * ppm)]
+    if lo < 0 or len(ref) == 0:
+        return None
+    dark = np.clip(np.percentile(ref, 50) - col[lo:hi], 0, None)
+    if dark.max() < 80:
+        return None
+    # the island is the dark run around the darkest column; the screen's own edge, darkening
+    # into the window from the right past a bright gap, is a separate run and left out
+    half = 0.5 * dark.max()
+    i = j = int(np.argmax(dark))
+    while i > 0 and dark[i - 1] > half:
+        i -= 1
+    while j < len(dark) - 1 and dark[j + 1] > half:
+        j += 1
+    if j == len(dark) - 1:
+        return None                      # the run reaches the edge: no gap, can't tell them apart
+    w = dark[i:j + 1]
+    c = lo + (np.arange(i, j + 1) * w).sum() / w.sum()
+    return float((edge - c) / ppm)
