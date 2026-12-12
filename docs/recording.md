@@ -38,7 +38,11 @@ stopped through its pidfile and meta.json gets `ft_hands_rc: 124`.
 
 `record-session.sh` runs the takes of a list in a row. Before each: a notification with
 the instruction, a chime, three ticks, the shutter sound at the start, "complete" at
-the end.
+the end. **The notifications do not reach the headset:** in session 1 Steam's
+notification daemon failed to forward every one ("cannot execute binary file",
+2026-12-12), so the person wearing the headset heard the sounds but saw no
+instruction. Give each take's instruction where they can read it (the chat) before
+starting it; the sounds still mark start and end.
 
 ## What a take holds
 

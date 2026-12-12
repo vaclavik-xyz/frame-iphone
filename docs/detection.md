@@ -13,7 +13,8 @@ something not measured yet, it says so.
    0.3-0.5 mm (median) when the phone is held still-ish. So the two side cameras alone can
    give a metric 6DoF pose. The upper pair is unusable through Frametop 0.4.0 today
    (both ring slots carry the same camera).
-3. Brightness and size do not identify the phone: the **back of the phone is as white**,
+3. Brightness and size do not identify the phone: the **back of the phone is as white**
+   (its green woven-fabric case reflects the IR),
    and parts of laptop screens and a bright sleeve pass a size test.
 4. A black screen is not a bright quad (5% at arm's length). Dark content is out of scope
    for the first detector; it falls back to the hand (see below).

@@ -57,6 +57,13 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   nodes `og0ve10 5-0060`, while XRService's log puts `upper_right` on `5-003e`. So only the
   two side cameras (and one upper view of unknown identity) are usable from Frametop 0.4.0
   on this headset. Not reported upstream yet.
+  **Most likely software, not hardware:** XRService loaded the upper cameras' FPGA
+  interleaving ("Upper cameras FPGA interleaving support: 1", "Set upper camera driver
+  in-sync") and opened both nodes (video6 = `msm_vfe2_video0`, video7 = `msm_vfe2_video1`),
+  and the two copies have separate dequeue times. Frametop's README says the two upper
+  cameras "share one run of buffers" that only allocation order can split; ft-camd bound
+  both nodes to the same 16 buffers. Not in Frametop's known issues. A direct check needs
+  our own buffer reader (source 3, framevision).
 - **The lit screen with light content** (`tools/phone_stats.py`, every 2nd set; a pair of
   bright patches in slam_left and slam_right whose centre rays meet within 2 cm, 0.12-1 m
   away, with phone-like sides of 100-220 x 40-110 mm):
@@ -83,7 +90,8 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   "nophone" take's sets and 97% of the "away" take's (screen off, then turned away).
   Looking at 16 of them: parts of a laptop screen, a bright sleeve, and above all **the
   back of the phone, which is as white as the lit screen in these cameras**, with the
-  camera cut-out visible (a case, most likely; **unverified** which). The "nophone" take
+  camera cut-out visible. The phone (orange) is in a green TechWoven (woven fabric) case
+  (the user, 2026-12-12): that fabric is what shows white in the IR cameras. The "nophone" take
   also turned out to contain the phone (dark screen) in some sets; its `labels.json`
   says so.
 - **Dark-screen takes** (session 1, black image): the rule found a pair in 80% of
