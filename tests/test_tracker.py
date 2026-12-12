@@ -5,6 +5,7 @@ from fip.camera import Camera
 from fip.geom import angle_deg, rodrigues
 from fip.pose import Pose, mono_poses
 from fip.source import CameraFrame, FrameSet
+from fip.detect import find_candidates
 from fip.tracker import PhoneTracker
 from test_pose import head_cams, observe
 
@@ -103,3 +104,51 @@ def test_mono_poses_gives_two_distinct_tilts_for_a_tilted_screen():
     assert len(ps) == 2
     assert ps[0].R[:, 2] @ ps[1].R[:, 2] < np.cos(np.radians(2.0))
     assert any(p.R[:, 2] @ truth.R[:, 2] > np.cos(np.radians(3)) for p in ps)
+
+
+def _cross_set(cams, truth, head, right_image):
+    fs = frameset(cams, truth, head, 0)
+    fs.frames['slam_right'] = CameraFrame('slam_right', right_image, 0, cams[1], head)
+    return fs
+
+
+def test_cross_camera_stereo_when_one_view_is_broken_up():
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    right = render(cams[1], truth)
+    uv, _ = cams[1].project(truth.corners())
+    c = uv.mean(axis=0).astype(int)
+    # a dark widget band across the screen's width: the bright patch falls in two halves
+    # (no whole candidate), the four sides keep most of their length
+    band = right[:, c[0] - 6:c[0] + 6]
+    right[:, c[0] - 6:c[0] + 6] = np.where(band > 100, 60, band)
+    assert not any(abs(k.sides.max() - np.linalg.norm(uv[1] - uv[0])) < 10
+                   for k in find_candidates(right, cams[1].lens_mask(85)))
+    tr = PhoneTracker({k.name: k for k in cams})
+    tr.scales = [1.0]
+    r = tr.step(_cross_set(cams, truth, head, right))
+    assert r.kind == 'stereo'
+    assert np.linalg.norm(r.pose.t - truth.t) < 0.01
+
+
+def test_cross_camera_refuses_when_the_other_view_has_no_screen():
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    tr = PhoneTracker({k.name: k for k in cams})
+    r = tr.step(_cross_set(cams, truth, head, render(cams[1], None)))
+    assert r.kind != 'stereo' and r.pose is None
+    flat = np.full((cams[1].height, cams[1].width), 200, np.uint8)     # bright, but no edges
+    r = tr.step(_cross_set(cams, truth, head, flat))
+    assert r.pose is None
+
+
+def test_find_edges_needs_all_four_sides():
+    from fip.detect import find_edges
+    img = np.full((300, 400), 40, np.uint8)
+    q = np.array([[120, 100], [280, 100], [280, 180], [120, 180]], float)
+    cv2.fillConvexPoly(img, q.astype(np.int32), 230)
+    assert find_edges(img, q + 3) is not None
+    img[90:190, 270:300] = 230                     # the right side merges into a bright area
+    assert find_edges(img, q + 3) is None
