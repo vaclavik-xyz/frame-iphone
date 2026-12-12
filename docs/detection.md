@@ -88,3 +88,49 @@ existing takes, and take A.
   the Frame (needs a capture path from UxPlay; not built yet). Settles whether content
   matching works through the saturation.
 - **C, light content with real use** beyond the home screen; later.
+
+## Status (2026-12-12, first offline version)
+
+Implemented: `fip/detect.py` (multi-level candidates, quad fit, half-level edge
+refinement), `fip/pose.py` (stereo pose with scale, one-camera IPPE), `fip/tracker.py`
+(prediction window, stereo choice, orientation by continuity), `tools/replay.py`. Not yet:
+front/back identity, Dynamic Island orientation, AirPlay matching, the One-Euro filter,
+ft-hands input, the live overlay.
+
+`tools/replay.py` on cuts of the recordings (every 3rd set; every 6th for the still
+takes), run on the Frame:
+
+| take | stereo | one camera | none | outline (mm, median) | world spread (mm, median / p90) |
+|---|---|---|---|---|---|
+| light-auto-near | 94% | 1% | 4% | 143 x 69 | 20.8 / 43.4 (held in hand) |
+| light-auto-far | 55% | 1% | 43% | 143 x 69 | 27.0 / 80.9 (held) |
+| light-max-near | 60% | 10% | 30% | 145 x 70 | 5.7 / 104 (held) |
+| light-max-far | 78% | 3% | 19% | 141 x 68 | 1.2 / 171 (held) |
+| use-thumb | 30% | 1% | 69% | 150 x 72 | 3.5 / 72 (held) |
+| landscape | 0% | 0% | 100% | - | - |
+| away (screen off, back turned) | 0% | 0% | 100% | - | - |
+| nophone (dark screen) | 0% | 0% | 100% | - | - |
+| black-screen takes (session 1) | 0% | 0% | 100% | - | - |
+| still-headstill (phone on desk) | 66% | 22% | 12% | 149 x 72 | **1.1 / 3.3** |
+| still-headmove (20 s) | 2% | 2% | 96% | 151 x 73 | - |
+
+No pose jumped more than 5 cm between poses under 100 ms apart in any take, and no pose
+was reported in the takes without a lit screen.
+
+What the numbers say:
+
+- **Jitter of a still phone with a still head: 1.1 mm median, 3.3 mm p90** in the world
+  frame. Good enough to draw on.
+- **Outline size depends on how the screen looks.** Not saturated: 149-151 x 72-73 mm;
+  the short side matches the computed 72.9 mm, the long side is 7-9 mm short of 158.4 mm
+  (dark status bar or dock at the ends, **unverified**). Saturated: 141-145 x 68-70 mm,
+  smaller still, most likely because the bright case around the screen raises the
+  "outside" level of the half-level crossing (**unverified**). Drawing will need the
+  physical screen placed by the detected centre and axes, not the detected size.
+- **Failures:** a dim, distant screen with dark widgets (still-headmove) breaks into
+  pieces and merges with a bright wall behind it, so it is never acquired; a thumb across
+  the screen breaks its outline (use-thumb). Both need edge-based quad detection (the
+  screen's dark border), not more thresholds. The landscape take is unclear: what both
+  cameras see looks like the back of the phone with its camera plateau; to be checked.
+- Held-in-hand world spread is the hand's own motion, not noise; jitter while held needs
+  a filter and the per-camera timing check (take A with the head moving).

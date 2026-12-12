@@ -1,0 +1,192 @@
+"""Track the phone's screen from frame sets: candidates, stereo pairing, pose, choice.
+
+Per FrameSet (fip.source):
+
+1. Candidates in each side camera (fip.detect): in a window around the predicted screen
+   while tracking, over the whole lens circle otherwise and every ``full_every`` sets.
+2. Stereo: every pair of candidates whose centre rays meet within ``max_miss`` at a
+   plausible distance gets a joint pose fit (fip.pose.stereo_pose); kept when its fitted
+   size is near the model's and its rays fit.
+3. Choice: the pose nearest the prediction while tracking; with none, the best fit.
+   Without a stereo pose, one camera's pose (known size) is used only near the prediction.
+4. Which end is the top (the 180° ambiguity of a rectangle): the turn nearest the previous
+   pose; with none, the one whose long axis points most upward in the world.
+
+Hand input (ft-hands) is not used yet; the tracker works from the screen alone, as
+docs/plan.md requires. Front/back identity is not checked yet (docs/detection.md step 5).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+
+from .camera import Camera
+from .detect import Candidate, find_candidates
+from .geom import angle_deg
+from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
+from .source import FrameSet
+
+SIDE = ('slam_left', 'slam_right')
+
+
+@dataclass
+class Result:
+    t_ns: int
+    pose: Optional[Pose] = None           # head frame
+    world: Optional[np.ndarray] = None    # 4x4 world_from_phone, if the head pose is known
+    kind: str = 'none'                    # stereo | mono | none
+    ncand: dict = field(default_factory=dict)
+    chosen: dict = field(default_factory=dict)   # cam -> Candidate used
+
+
+def _closest_point(o1, d1, o2, d2):
+    w = o1 - o2
+    a, b, c, d, e = d1 @ d1, d1 @ d2, d2 @ d2, d1 @ w, d2 @ w
+    den = a * c - b * b
+    if abs(den) < 1e-12:
+        return None, np.inf
+    s, t = (b * e - c * d) / den, (a * e - b * d) / den
+    if s <= 0 or t <= 0:
+        return None, np.inf
+    p1, p2 = o1 + s * d1, o2 + t * d2
+    return (p1 + p2) / 2, float(np.linalg.norm(p1 - p2))
+
+
+class PhoneTracker:
+    def __init__(self, cams: dict[str, Camera], size=DEFAULT_SIZE, max_miss=0.02,
+                 scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
+                 window_px=60):
+        self.cams = {k: cams[k] for k in SIDE if k in cams}
+        self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
+        self.size = size
+        self.max_miss, self.scale_range, self.max_rms = max_miss, scale_range, max_rms
+        self.gate_m, self.full_every, self.window_px = gate_m, full_every, window_px
+        self.scales: list[float] = []
+        self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
+        self.prev2: Optional[tuple[int, np.ndarray]] = None
+        self.n = 0
+
+    # ---- prediction (in the world frame when head poses are known, else the head frame)
+
+    def _predict(self, t_ns) -> Optional[np.ndarray]:
+        if self.prev is None or t_ns - self.prev[0] > 500_000_000:
+            return None
+        M = self.prev[1].copy()
+        if self.prev2 is not None and 0 < self.prev[0] - self.prev2[0] < 200_000_000:
+            dt = (t_ns - self.prev[0]) / (self.prev[0] - self.prev2[0])
+            M[:3, 3] += min(dt, 3.0) * (self.prev[1][:3, 3] - self.prev2[1][:3, 3])
+        return M
+
+    @staticmethod
+    def _to4(p: Pose) -> np.ndarray:
+        M = np.eye(4)
+        M[:3, :3], M[:3, 3] = p.R, p.t
+        return M
+
+    def _head_pose(self, fs: FrameSet):
+        f = fs.frames.get('slam_left') or fs.frames.get('slam_right')
+        return None if f is None else f.head_pose
+
+    # ---- one set
+
+    def step(self, fs: FrameSet) -> Result:
+        self.n += 1
+        res = Result(fs.t_ns)
+        head = self._head_pose(fs)
+        pred_w = self._predict(fs.t_ns)
+        pred = None
+        if pred_w is not None:
+            pred = (np.linalg.inv(head) @ pred_w) if head is not None else pred_w
+        full = pred is None or self.n % self.full_every == 0
+
+        cands: dict[str, list[Candidate]] = {}
+        for k, cam in self.cams.items():
+            f = fs.frames.get(k)
+            if f is None:
+                cands[k] = []
+                continue
+            roi, kw = None, {}
+            if pred is not None:
+                uv, depth = cam.project((Pose(pred[:3, :3], pred[:3, 3])).corners(self.size))
+                if (depth > 0.05).all():
+                    sides = np.linalg.norm(uv - np.roll(uv, -1, axis=0), axis=1)
+                    # near the predicted screen: close gaps up to a third of its short side
+                    # (dark widgets on a dim screen break it up otherwise) and allow a less
+                    # solid patch; the prediction and the stereo check guard against the rest
+                    kw = dict(close_px=max(7, int(0.3 * sides.min())), min_solidity=0.8)
+                    if not full:
+                        lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
+                        roi = (lo[0], lo[1], hi[0], hi[1])
+            cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
+            if roi is not None and not cands[k]:
+                cands[k] = find_candidates(f.image, self.masks[k])
+        res.ncand = {k: len(v) for k, v in cands.items()}
+
+        poses = self._stereo(cands)
+        if poses:
+            res.kind = 'stereo'
+        elif pred is not None:
+            poses = self._mono(cands, pred)
+            if poses:
+                res.kind = 'mono'
+        if not poses:
+            return res
+
+        if pred is not None:
+            near = [p for p in poses if np.linalg.norm(p[0].t - pred[:3, 3]) < self.gate_m]
+            if not near:
+                if res.kind == 'mono':
+                    res.kind = 'none'
+                    return res
+                near = poses                            # a stereo pose far from the prediction: re-acquire
+            best = min(near, key=lambda p: np.linalg.norm(p[0].t - pred[:3, 3]))
+        else:
+            best = min(poses, key=lambda p: p[0].rms_rad + 0.01 * abs(p[0].scale - 1.0))
+        pose, chosen = best
+        pose = self._orient(pose, pred, head)
+        res.pose, res.chosen = pose, chosen
+        if res.kind == 'stereo':
+            self.scales = (self.scales + [pose.scale])[-50:]
+        M = self._to4(pose)
+        Mw = head @ M if head is not None else M
+        res.world = Mw if head is not None else None
+        self.prev2, self.prev = self.prev, (fs.t_ns, Mw)
+        return res
+
+    def _stereo(self, cands):
+        if any(k not in cands for k in SIDE):
+            return []
+        L, R = self.cams['slam_left'], self.cams['slam_right']
+        out = []
+        for a in cands['slam_left']:
+            ra = L.rays(a.centre[None])[0]
+            for b in cands['slam_right']:
+                rb = R.rays(b.centre[None])[0]
+                X, miss = _closest_point(L.origin, ra, R.origin, rb)
+                if X is None or miss > self.max_miss or not 0.12 < np.linalg.norm(X) < 1.2:
+                    continue
+                p = stereo_pose(L, a.corners, R, b.corners, self.size)
+                if p is None or not self.scale_range[0] < p.scale < self.scale_range[1] or p.rms_rad > self.max_rms:
+                    continue
+                out.append((p, {'slam_left': a, 'slam_right': b}))
+        return out
+
+    def _mono(self, cands, pred):
+        scale = float(np.median(self.scales)) if self.scales else 1.0
+        out = []
+        for k, cs in cands.items():
+            for c in cs:
+                for p in mono_poses(self.cams[k], c.corners, self.size, scale)[:2]:
+                    if p.rms_rad < self.max_rms:
+                        out.append((p, {k: c}))
+        return out
+
+    def _orient(self, pose: Pose, pred, head) -> Pose:
+        alt = pose.flipped()
+        if pred is not None:
+            return pose if angle_deg(pose.R, pred[:3, :3]) <= angle_deg(alt.R, pred[:3, :3]) else alt
+        up = np.array([0.0, 1.0, 0.0])
+        Rw = (head[:3, :3] if head is not None else np.eye(3))
+        return pose if (Rw @ pose.R[:, 0]) @ up >= (Rw @ alt.R[:, 0]) @ up else alt
