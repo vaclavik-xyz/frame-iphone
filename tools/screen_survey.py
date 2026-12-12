@@ -109,9 +109,8 @@ def survey(rec: str, out: str, every: int, sheets: int):
     bw.writerow(bcols)
     fw.writerow(['set', 'cam', 't_ms', 'mean', 'p50', 'p99', 'max', 'level', 'npatches'])
     t0 = None
-    for i, fs in enumerate(src.sets(step=1)):
-        if i % every and i not in pick:
-            continue
+    for i in sorted(set(range(0, n, every)) | pick):   # read only the sets used
+        fs = src.read(i)
         t0 = fs.t_ns if t0 is None else t0
         for name, f in fs.frames.items():
             ps, lv = patches(f.image, masks[f.cam_id])

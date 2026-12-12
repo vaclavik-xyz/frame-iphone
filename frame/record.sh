@@ -30,6 +30,7 @@ root=${FIP_REC_ROOT:-$HOME/frame-iphone-rec}
 dir="$root/$(date +%Y%m%d-%H%M%S)-$name"
 
 die() { echo "record.sh: $*" >&2; exit 1; }
+case "${FIP_RECORD_HZ:-}" in ''|*[!0-9]*|0) [ -z "${FIP_RECORD_HZ:-}" ] || die "FIP_RECORD_HZ must be a positive integer";; esac
 [ -x "$poselog" ] || die "build the pose logger first: (cd $here/poselog && $inbox make)"
 [ -x "$camd" ] && [ -x "$hands" ] || die "Frametop's ft-camd/ft-hands not found under $ft"
 pgrep -x vrserver >/dev/null || die "SteamVR is not running"
@@ -49,6 +50,27 @@ else
   started_camd=1
   camd_src="fip-camd (ft-camd --with-dark)"
 fi
+
+# A signal to in-box doesn't reach the program in the container (they share process ids),
+# so stop our programs by their own pids: the poselog by its output path, ft-hands by pidfile.
+pidfile="$dir/ft-hands.pid"
+stop_poselog() {
+  local p
+  for p in $(pgrep -x fip-poselog); do
+    grep -qF "$dir/poses.jsonl" "/proc/$p/cmdline" 2>/dev/null && kill -INT "$p" 2>/dev/null
+  done
+  return 0
+}
+cleanup() {
+  stop_poselog
+  [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1
+  if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
+    systemctl --user stop fip-camd.service 2>/dev/null
+  fi
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 for _ in $(seq 50); do [ -e "$ring" ] && break; sleep 0.2; done
 [ -e "$ring" ] || die "no ring at $ring"
 
@@ -66,8 +88,7 @@ sleep 0.5
 hz_args=()
 [ -n "${FIP_RECORD_HZ:-}" ] && hz_args=(--record-hz "$FIP_RECORD_HZ")
 # --record-for counts the frames' time, so with no frames (headset not worn: the cameras idle)
-# it would wait forever. Stop it through its pidfile (a signal to in-box doesn't reach it).
-pidfile="$dir/ft-hands.pid"
+# it would wait forever. Stop it through its pidfile.
 "$inbox" "$hands" --record-only --record "$dir" --record-for "$seconds" "${hz_args[@]}" \
   --pidfile "$pidfile" >"$dir/ft-hands.log" 2>&1 &
 rec=$!
@@ -77,22 +98,20 @@ timed_out=0
 if kill -0 "$rec" 2>/dev/null; then
   timed_out=1
   echo "record.sh: no end after $((seconds + 15)) s (are the cameras running? is the headset worn?)" >&2
-  "$ft/hands/ft-hands-stop" "$pidfile"
+  "$ft/hands/ft-hands-stop" "$pidfile" || true
 fi
 set +e
 wait "$rec"
 rc=$?
 set -e
 [ "$timed_out" = 1 ] && rc=124
-kill -INT "$plog" 2>/dev/null || true
+stop_poselog
 wait "$plog" 2>/dev/null || true
 off1=$(raw_minus_mono)
 end_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
 journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"$dir/ft-camd.log" 2>/dev/null || true
 
-if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
-  systemctl --user stop fip-camd.service || true
-fi
+cleanup
 
 NAME="$name" NOTE="$note" SECONDS_="$seconds" OFF0="$off0" OFF1="$off1" START="$start_ns" END="$end_ns" \
 HZ="${FIP_RECORD_HZ:-}" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
