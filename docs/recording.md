@@ -24,12 +24,14 @@ read with `getcap` 2026-12-12). framevision's SECURITY.md advises against
 ```sh
 frame/record.sh NAME SECONDS [NOTE...]
 FIP_RECORD_HZ=10 frame/record.sh ...        # at most 10 sets a second
+FIP_DARK=1 frame/record.sh ...              # also the near-black exposures (twice the data)
 frame/record-session.sh frame/takes/screen-survey.txt [FIRST]
 ```
 
-`record.sh` starts ft-camd with `--with-dark` as a transient user unit (`fip-camd`)
-unless Frametop's own `frametop-camd.service` already runs (then there are no dark
-frames; meta.json says which). It runs `fip-poselog` and `ft-hands --record-only` in
+`record.sh` starts ft-camd as a transient user unit (`fip-camd`), with `--with-dark`
+only when `FIP_DARK=1` (the dark frames showed nothing of the phone in session 1,
+docs/measurements.md), unless Frametop's own `frametop-camd.service` already runs;
+meta.json says which. It runs `fip-poselog` and `ft-hands --record-only` in
 Frametop's container. With the headset off the cameras idle (0 fps measured
 2026-12-12), so `ft-hands --record-for` would never end: after SECONDS + 15 s it is
 stopped through its pidfile and meta.json gets `ft_hands_rc: 124`.
@@ -42,7 +44,7 @@ the end.
 
 | File | |
 |---|---|
-| `sets.bin` | Frametop FHSET01 frame sets (`hands/track/record.h`): every camera's frame, plus `<name>_dk` dark exposures |
+| `sets.bin` | Frametop FHSET01 frame sets (`hands/track/record.h`): every camera's frame, plus `<name>_dk` dark exposures with `FIP_DARK=1` |
 | `poses.jsonl` | head pose, 250 Hz, `{"t": CLOCK_MONOTONIC ns, "hmd": {"m": 3x4, "r", "ok"}}` |
 | `xrservice.json`, `device_config.json` | copies of the factory calibration in `/persist` |
 | `meta.json` | `raw_minus_mono_ns` at start and end, start/end times, note, camd source, rate |
