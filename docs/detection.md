@@ -197,3 +197,33 @@ all takes; `tools/replay.py` counts them). The 180° turn seen in use-thumb befo
 table above) came at a re-acquisition, where the island now sets the top. The cost: a
 screen showing only black is never acquired.
 
+
+### Speed, and the live version (same evening)
+
+The whole-image search now runs at half size (4x fewer pixels; full size every third set
+while nothing is tracked, since a phone ~0.7 m away is too small at half size) and the
+edge profiles of a side are computed in one go. Offline on the Frame: 24 ms median per
+set while tracking, 31 ms while searching (was 31 and 37). Detection over the cuts stayed
+the same or rose (light-max-near 75% → 87% stereo); still-headstill is 47% stereo + 24%
+one camera (was 66% + 22%), world spread unchanged (1.2 / 3.8 mm).
+
+`fip/live.py` (README) puts it together: head poses at 250 Hz, the tracker in its own
+thread, `fip/filter.py` (One Euro on position and rotation; in tests: still noise down to
+under a third, under 12 mm lag at 0.5 m/s), and the overlay at about 90 Hz drawn at the
+filtered pose predicted 30 ms past now (`--lead`, at most 80 ms past the last capture).
+The overlay is the physical screen's size (158.4 x 72.9 mm, computed) at the detected
+centre and axes; the picture's up is the island's end, or for a landscape mirror the
+short side that points more up.
+
+Left for later, and why:
+
+- **AirPlay content matching** (design step 5): the island already decides front and top
+  in every recorded take; matching needs recordings with the mirror captured (`fip.airplay`
+  keeps thumbnails for it) and avahi publishing.
+- **ft-hands as input:** optional by design; not wired in. When the phone is lost the
+  overlay hides after `--hold` (0.4 s).
+- **Edge-based quad detection** for a thumb across the outline and dim distant screens
+  (use-thumb 44%, still-headmove 1-3%).
+- **Camera timing** (the delay between a frame's timestamp and its exposure, and whether
+  ft-camd's frames can be older than their stamps): needs a still phone with the head
+  moving; `fip.live --log` records what the live tracker sees for it.

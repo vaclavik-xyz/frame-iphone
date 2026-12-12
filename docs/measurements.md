@@ -122,3 +122,28 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   bright-patch finder (one global threshold) breaks it into pieces, so no stereo
   measurement of the still phone yet; it waits for the real detector. It also means
   screen content survives when the screen is not saturated.
+
+## Live path (2026-12-12 evening, headset not worn)
+
+- **AirPlay receiver can't announce itself.** `localhost/uxplay-frame:latest` (UxPlay
+  1.71), started like `~/Applications/airplay-frame.sh` (and with our video sink), exits
+  at start with "No DNS-SD Server found (DNSServiceRegister call returned
+  kDNSServiceErr_Unknown)". D-Bus to avahi works from the container (`dbus-send ...
+  GetVersionString` answered "avahi 0.9-rc5"); `/etc/avahi/avahi-daemon.conf` has
+  `disable-publishing=yes` and `disable-user-service-publishing=yes`. The file is dated
+  2026-10-09, `/etc/avahi/` 2026-12-01, and the system is SteamOS 0.5.11 build
+  20261201.6121205. **Likely, unverified:** the update reset an earlier change.
+- **Frame transport:** UxPlay builds its pipeline as `... ! videoconvert name=... !
+  <our -vs string> sync=true`, so a sink string works. `shmsink` needs `--ipc=host` and
+  still fails for a reader that connects late ("Received a buffer without first
+  receiving caps": GDP sends caps once). `gdppay ! tcpserversink` on loopback repeats
+  the stream header to every new client: two readers connected one after another both
+  got 480x1040 RGBA caps and frames; the Python reader (`fip.airplay`) got 30.0 fps from
+  a 30 fps test source.
+- **The overlay program** (`frame/live.sh --no-mirror`): starts, creates the overlay,
+  imports the test card through shared DMA-BUFs without an error, reads ft-camd's ring
+  (28 sets in the first 5 s with the cameras idling, none with a phone) and stops
+  cleanly on SIGINT, leaving no ft-camd running. Tracker steps there took 63 ms median;
+  after the half-size search, offline steps take 24-31 ms median on the Frame
+  (light-auto-near and nophone cuts; p90 39-61 ms).
+- **Not tried yet:** the overlay with the phone in hand, its placement, its lag.
