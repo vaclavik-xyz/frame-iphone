@@ -52,7 +52,8 @@ so it is the first backend, not a requirement.
 
 0. Panel attached to the hand (ft-hands palm pose + fixed offset), video from UxPlay as
    an OpenVR overlay. Quick MVP, not accurate.
-1. **6DoF screen tracking (current).** Find the lit screen quad near the hand in the
+1. **6DoF screen tracking (current; status 2026-12-12: works offline on recordings, live
+   overlay built, first live test pending: docs/detection.md, docs/live-test.md).** Find the lit screen quad near the hand in the
    ft-camd frames, solve PnP against the known screen size, disambiguate and reject
    other bright rectangles by matching against recent AirPlay frames (we know what the
    screen shows). Filter the pose (Kalman / One-Euro); fall back to the hand pose when
