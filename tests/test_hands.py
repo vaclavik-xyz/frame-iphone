@@ -31,3 +31,28 @@ def test_odd_seq_is_being_written(tmp_path):
     assert HandsReader(str(tmp_path / 'hands')).read() is None
     assert HandsReader(str(tmp_path / 'missing')).read() is None
     assert parse(b'x' * 10) is None
+
+
+def test_reader_never_raises_on_a_short_or_vanishing_file(tmp_path):
+    (tmp_path / 'hands').write_bytes(b'')                 # just created by ft-hands
+    r = HandsReader(str(tmp_path / 'hands'))
+    assert r.read() is None
+    (tmp_path / 'hands').write_bytes(b'FHHANDS1' + b'\0' * 10)
+    assert r.read() is None
+    (tmp_path / 'hands').unlink()
+    assert r.read() is None
+
+
+def test_follow_keeps_the_holding_hand():
+    from fip.hands import HandFollow
+    f = HandFollow()
+    phone = np.array([0.0, 1.2, -0.4])
+    left, right = phone + [-0.06, 0, 0.02], phone + [0.04, -0.03, 0.01]     # both within 15 cm
+    f.sighting(0, phone, [(1, left), (2, right)])
+    assert f.hand_id == 2                                 # the nearer palm holds it
+    # lost: the other hand moves close by, the holding hand moves 5 cm up
+    f.hands(10, [(1, phone + [0.01, 0, 0]), (2, right + [0, 0.05, 0])])
+    np.testing.assert_allclose(f.position(10, 100), phone + [0, 0.05, 0])
+    assert f.position(500, 100) is None                   # that hand not seen for too long
+    f.sighting(600, phone, [(1, phone + [0.5, 0, 0])])    # no hand near the phone: nothing to follow
+    assert f.position(600, 100) is None

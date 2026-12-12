@@ -207,10 +207,26 @@ def test_island_position_is_measured_from_the_top_edge():
     assert d is not None and abs(d - 6.0) < 0.8, d
 
 
-def test_a_hint_is_searched_while_lost():
+def test_a_hint_is_searched_while_lost(monkeypatch):
+    import fip.tracker as T
     cams = head_cams()
     head = np.eye(4)
-    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
-    tr = PhoneTracker({c.name: c for c in cams})
-    r = tr.step(frameset(cams, truth, head, 0), hints=[np.array([0.0, -0.12, -0.40])])
-    assert r.kind == 'stereo' and np.linalg.norm(r.pose.t - truth.t) < 0.01
+    calls = []
+    real = T.find_candidates
+
+    def spy(img, mask=None, roi=None, **kw):
+        calls.append(roi)
+        return real(img, mask, roi=roi, **kw)
+
+    monkeypatch.setattr(T, 'find_candidates', spy)
+    empty = frameset(cams, None, head, 0)
+    PhoneTracker({c.name: c for c in cams}).step(empty)
+    assert all(r is None for r in calls)                  # no hint: whole-image searches only
+    calls.clear()
+    hint = np.array([0.0, -0.12, -0.40])
+    PhoneTracker({c.name: c for c in cams}).step(empty, hints=[hint])
+    rois = [r for r in calls if r is not None]
+    assert len(rois) == 2                                 # one window per camera, around the hint
+    for cam, (x0, y0, x1, y1) in zip(cams, rois):
+        u, v = cam.project(hint[None])[0][0]
+        assert x0 < u < x1 and y0 < v < y1

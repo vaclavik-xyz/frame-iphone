@@ -90,13 +90,49 @@ class HandsReader:
         return True
 
     def read(self) -> Optional[Hands]:
-        if not self._open():
-            return None
-        for _ in range(3):
-            s0 = struct.unpack_from('<Q', self.map, SEQ_OFF)[0]
-            if s0 % 2:
-                continue
-            buf = bytes(self.map[:HAND_OFF + 2 * HAND_SIZE])
-            if struct.unpack_from('<Q', self.map, SEQ_OFF)[0] == s0:
-                return parse(buf)
+        """The newest hands, or None. Never raises: ft-hands creates, sizes and removes the
+        file as it starts and stops, and an optional input must not stop the tracker."""
+        try:
+            if not self._open() or len(self.map) < HAND_OFF + 2 * HAND_SIZE:
+                return None
+            for _ in range(3):
+                s0 = struct.unpack_from('<Q', self.map, SEQ_OFF)[0]
+                if s0 % 2:
+                    continue
+                buf = bytes(self.map[:HAND_OFF + 2 * HAND_SIZE])
+                if struct.unpack_from('<Q', self.map, SEQ_OFF)[0] == s0:
+                    return parse(buf)
+        except (OSError, ValueError, struct.error):
+            self.map, self.ino = None, None
         return None
+
+
+class HandFollow:
+    """Keeps the drawn screen with the hand that held the phone, for a moment after the
+    cameras lose it. The holding hand is the palm nearest the phone at a sighting (within
+    ``near_m``), remembered by ft-hands' hand id; only that hand is followed."""
+
+    def __init__(self, near_m: float = 0.15):
+        self.near_m = near_m
+        self.hand_id: Optional[int] = None
+        self.offset: Optional[np.ndarray] = None       # phone minus palm, world
+        self.palm: Optional[tuple[int, np.ndarray]] = None   # (t_ns, world) of that hand
+
+    def sighting(self, t_ns: int, phone_world: np.ndarray, palms: list[tuple[int, np.ndarray]]):
+        """The phone was seen; palms: [(hand id, palm world)] at about the same time."""
+        best = min(palms, key=lambda p: np.linalg.norm(p[1] - phone_world), default=None)
+        if best is None or np.linalg.norm(best[1] - phone_world) > self.near_m:
+            self.hand_id, self.offset, self.palm = None, None, None
+            return
+        self.hand_id, self.offset, self.palm = best[0], phone_world - best[1], (t_ns, best[1])
+
+    def hands(self, t_ns: int, palms: list[tuple[int, np.ndarray]]):
+        """New hands while the phone may be lost: follow the holding hand's id only."""
+        for hid, w in palms:
+            if hid == self.hand_id:
+                self.palm = (t_ns, w)
+
+    def position(self, now_ns: int, max_age_ns: int) -> Optional[np.ndarray]:
+        if self.offset is None or self.palm is None or now_ns - self.palm[0] > max_age_ns:
+            return None
+        return self.palm[1] + self.offset
