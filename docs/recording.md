@@ -25,13 +25,17 @@ read with `getcap` 2026-12-12). framevision's SECURITY.md advises against
 frame/record.sh NAME SECONDS [NOTE...]
 FIP_RECORD_HZ=10 frame/record.sh ...        # at most 10 sets a second
 FIP_DARK=1 frame/record.sh ...              # also the near-black exposures (twice the data)
+FIP_STAGE=0 frame/record.sh ...             # write straight to disk (default: stage in /dev/shm)
 frame/record-session.sh frame/takes/screen-survey.txt [FIRST]
 ```
 
 `record.sh` starts ft-camd as a transient user unit (`fip-camd`), with `--with-dark`
 only when `FIP_DARK=1` (the dark frames showed nothing of the phone in session 1,
 docs/measurements.md), unless Frametop's own `frametop-camd.service` already runs;
-meta.json says which. It runs `fip-poselog` and `ft-hands --record-only` in
+meta.json says which. The take is written to /dev/shm first and moved to disk afterwards
+with direct I/O at idle priority (two compositor crashes while writing 83 MB/s straight
+to disk, docs/measurements.md session 3); Frametop's container shares the host's
+/dev/shm (checked 2026-12-12). It runs `fip-poselog` and `ft-hands --record-only` in
 Frametop's container. With the headset off the cameras idle (0 fps measured
 2026-12-12), so `ft-hands --record-for` would never end: after SECONDS + 15 s it is
 stopped through its pidfile and meta.json gets `ft_hands_rc: 124`.

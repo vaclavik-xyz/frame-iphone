@@ -101,6 +101,8 @@ def main():
     for off, med, p90, mx in rows:
         print('  offset %+4d ms: distance from the median position  median %5.1f  p90 %5.1f  max %6.1f mm'
               % (off, med, p90, mx))
+    if not rows:
+        sys.exit('fewer than 10 sets with a stereo phone (and a head pose): nothing to scan')
     best = min(rows, key=lambda r: r[2])
     print('  stillest (p90) at %+d ms' % best[0])
     ts, P = world(src, obs, best[0] * 1_000_000)
