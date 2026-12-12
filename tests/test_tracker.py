@@ -205,3 +205,12 @@ def test_island_position_is_measured_from_the_top_edge():
     img = render(cams[0], truth)                  # island centre 6 mm inside the +x end
     d = island_from_edge(img, cams[0], truth, (0.162, 0.078))
     assert d is not None and abs(d - 6.0) < 0.8, d
+
+
+def test_a_hint_is_searched_while_lost():
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    tr = PhoneTracker({c.name: c for c in cams})
+    r = tr.step(frameset(cams, truth, head, 0), hints=[np.array([0.0, -0.12, -0.40])])
+    assert r.kind == 'stereo' and np.linalg.norm(r.pose.t - truth.t) < 0.01

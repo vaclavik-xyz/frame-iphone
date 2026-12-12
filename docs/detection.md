@@ -220,8 +220,11 @@ Left for later, and why:
 - **AirPlay content matching** (design step 5): the island already decides front and top
   in every recorded take; matching needs recordings with the mirror captured (`fip.airplay`
   keeps thumbnails for it) and avahi publishing.
-- **ft-hands as input:** optional by design; not wired in. When the phone is lost the
-  overlay hides after `--hold` (0.4 s).
+- **ft-hands as input:** wired in later the same evening (`fip/hands.py`, optional):
+  while nothing is tracked the tracker also searches at full size around each palm, and
+  when the phone is lost the drawn screen follows the palm of the hand that held it for
+  up to `--hand-hold` (1.5 s), position only. Tested on synthetic files and a rendered
+  scene; **not tried live** (ft-hands wasn't running).
 - **Dim distant screens while the head moves** (still-headmove 1-3%): the phone lying
   ~0.7 m away is small and smears when the head turns. Edge-based quad detection (the
   screen's dark border) is the next thing to try.

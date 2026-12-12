@@ -9,7 +9,10 @@ Threads:
 - main: about 90 times a second, the filtered pose predicted ``--lead`` seconds ahead goes
   to the overlay, and a new mirror frame becomes its texture.
 
-The overlay hides when the phone hasn't been seen for ``--hold`` seconds. A status line
+The overlay hides when the phone hasn't been seen for ``--hold`` seconds, unless ft-hands
+(optional, Frametop's hands file) shows the hand that held it: then the screen follows
+that hand's palm for up to ``--hand-hold`` seconds. While nothing is tracked, the tracker
+also searches near the hands at full size. A status line
 goes to stderr every 5 s. ``--log FILE`` writes one CSV line per tracker result.
 
 usage (on the Frame, project venv): python -m fip.live [--lead 0.03] [--hold 0.4] [--log FILE]
@@ -28,6 +31,7 @@ from . import factory_calib
 from .display import anchored_offset, overlay_matrix, overlay_width
 from .identity import ISLAND_FROM_TOP_MM
 from .filter import PoseFilter
+from .hands import HandsReader
 from .source import PoseHistory
 from .sources.ftcamd import FtCamdSource
 from .tracker import PhoneTracker
@@ -82,6 +86,9 @@ class Live:
         self.lock = threading.Lock()
         self.seen_ns = 0
         self.offset_x = 0.0
+        self.hand_offset = None                   # phone minus palm (world) at the last sighting
+        self.palm_world = None                    # (t_ns, world point) of the hand nearest it
+        self.hands = None if a.no_hands else HandsReader()
         self.stats = dict(sets=0, posed=0, step_ms=[], kinds={})
         self.stop = False
         self.mirror = None
@@ -119,8 +126,9 @@ class Live:
                     return
                 if any(f.head_pose is None for f in fs.bright()):
                     continue                     # the head history doesn't reach this set yet
+                palms = self._palms(fs)
                 t0 = time.perf_counter()
-                r = tracker.step(fs)
+                r = tracker.step(fs, hints=[p for p, _ in palms] or None)
                 ms = (time.perf_counter() - t0) * 1000
                 with self.lock:
                     st = self.stats
@@ -133,10 +141,35 @@ class Live:
                         self.seen_ns = r.t_ns
                         self.offset_x = anchored_offset(tracker.size[0] * r.pose.scale, r.island_mm,
                                                         self.a.island_from_top)
+                        near = [w for _, w in palms if np.linalg.norm(w - r.world[:3, 3]) < 0.15]
+                        self.hand_offset = (r.world[:3, 3] - near[0]) if near else None
+                    if palms:
+                        p_w = [w for _, w in palms]
+                        ref = self.filter.M[:3, 3] if self.filter.M is not None else p_w[0]
+                        self.palm_world = (r.t_ns, min(p_w, key=lambda w: np.linalg.norm(w - ref)))
                 if self.logf and r.world is not None:
                     p = r.world[:3, 3]
                     self.logf.write('%d,%s,%.5f,%.5f,%.5f,%.1f,%.2f\n' % (r.t_ns, r.kind, *p, r.island, ms))
             print('camera ring went stale; reopening', file=sys.stderr)
+
+    def _palms(self, fs):
+        """[(palm in this set's head frame, palm in the world)] from ft-hands, if it runs and
+        its hands are within 100 ms of this set; [] otherwise."""
+        if self.hands is None:
+            return []
+        hs = self.hands.read()
+        if hs is None or not hs.hands or abs(hs.capture_ns - fs.t_ns) > 100_000_000:
+            return []
+        H_cap = self.heads.at(hs.capture_ns)
+        f = next(iter(fs.bright()), None)
+        H_set = f.head_pose if f is not None else None
+        if H_cap is None or H_set is None:
+            return []
+        out = []
+        for h in hs.hands:
+            w = H_cap[:3, :3] @ h.palm + H_cap[:3, 3]
+            out.append((np.linalg.inv(H_set)[:3, :3] @ w + np.linalg.inv(H_set)[:3, 3], w))
+        return out
 
     # ---- main loop
 
@@ -162,6 +195,13 @@ class Live:
             with self.lock:
                 M = self.filter.predict(t / 1e9 + self.a.lead)
                 fresh = t - self.seen_ns < self.a.hold * 1e9
+                # lost, but a hand carried it: follow the hand for a moment (position only)
+                if (M is not None and not fresh and self.hand_offset is not None and self.palm_world
+                        and t - self.seen_ns < self.a.hand_hold * 1e9
+                        and t - self.palm_world[0] < self.a.hold * 1e9):
+                    M = M.copy()
+                    M[:3, 3] = self.palm_world[1] + self.hand_offset
+                    fresh = True
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
             if show:
                 O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
@@ -205,6 +245,9 @@ def main():
     ap.add_argument('--island-from-top', type=float, default=ISLAND_FROM_TOP_MM,
                     help="the island's centre below the display's top edge, mm (unverified default)")
     ap.add_argument('--nudge', type=float, default=0.0, help='extra shift towards the top, mm')
+    ap.add_argument('--no-hands', action='store_true', help="don't read ft-hands' hands")
+    ap.add_argument('--hand-hold', type=float, default=1.5,
+                    help='after losing the phone, keep it with the hand that held it this long (s)')
     ap.add_argument('--log')
     a = ap.parse_args()
     app = Live(a)

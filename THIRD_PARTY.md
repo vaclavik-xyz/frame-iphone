@@ -2,7 +2,7 @@
 
 | Source | License | Where it's used |
 |---|---|---|
-| [Frametop](https://github.com/DeeJanuz/frametop) `hands/tools/calib.py` (factory calibration, KB4 projection), `hands/camd/fhring.md` and `hands/track/record.h` (ring and recording layouts) | MIT, Copyright (c) 2026 DeeJanuz | `fip/camera.py`, `fip/factory_calib.py`, `fip/sources/ftcamd.py`, `fip/sources/recording.py` (adapted / reimplemented from the specs) |
+| [Frametop](https://github.com/DeeJanuz/frametop) `hands/tools/calib.py` (factory calibration, KB4 projection), `hands/camd/fhring.md`, `hands/track/record.h` and `hands/include/fh_hands.md` (ring, recording and hands file layouts) | MIT, Copyright (c) 2026 DeeJanuz | `fip/camera.py`, `fip/factory_calib.py`, `fip/sources/ftcamd.py`, `fip/sources/recording.py`, `fip/hands.py` (adapted / reimplemented from the specs) |
 | [MrDarkMoon/phone-screen](https://github.com/MrDarkMoon/phone-screen) | MIT, Copyright (c) 2026 MrDarkMoon | `fip/sharedtex.py` (copied), `fip/pose.py` `fit` (adapted from `solve.fit`); ideas in docs/phone-screen-reuse.md |
 | [OpenVR](https://github.com/ValveSoftware/openvr) `headers/openvr.h` v2.15.6 | BSD-3-Clause, Copyright (c) 2015 Valve Corporation | fetched at build time by `frame/poselog/Makefile`, not stored in this repository |
 

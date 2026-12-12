@@ -15,7 +15,8 @@ Per FrameSet (fip.source):
 4. Which end is the top (the 180° ambiguity of a rectangle): the island's end, +x, when it
    is seen; otherwise the turn nearest the previous pose.
 
-Hand input (ft-hands) is not used yet; the tracker works from the screen alone, as
+Hand input (ft-hands) is optional: ``step(fs, hints=palms)`` adds full-size searches around
+the hands while nothing is tracked; without it the tracker works from the screen alone, as
 docs/plan.md requires. A screen showing nothing but black hides the island too, so it is
 not acquired (docs/detection.md).
 """
@@ -110,7 +111,10 @@ class PhoneTracker:
 
     # ---- one set
 
-    def step(self, fs: FrameSet) -> Result:
+    def step(self, fs: FrameSet, hints=None) -> Result:
+        """hints: optional head-frame points (this set's head frame) near which the phone may
+        be, e.g. palms from ft-hands; used only while nothing is tracked."""
+        self.hints = hints
         res = self._step(fs)
         if res.pose is None:
             self.lost += 1
@@ -152,6 +156,17 @@ class PhoneTracker:
             cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
             if roi is not None and not cands[k]:
                 cands[k] = find_candidates(f.image, self.masks[k], downscale=2)
+            if pred is None and getattr(self, 'hints', None):
+                for h in self.hints:                   # full size around each hint (a hand)
+                    box = np.array(h)[None] + 0.15 * np.array([[sx, sy, sz] for sx in (-1, 1)
+                                                               for sy in (-1, 1) for sz in (-1, 1)])
+                    uv, depth = cam.project(box)
+                    if (depth <= 0.05).any():
+                        continue
+                    lo, hi = uv.min(axis=0), uv.max(axis=0)
+                    extra = find_candidates(f.image, self.masks[k], roi=(lo[0], lo[1], hi[0], hi[1]))
+                    cands[k] += [c for c in extra if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
+                                                         for o in cands[k])]
         res.ncand = {k: len(v) for k, v in cands.items()}
 
         poses = self._stereo(cands)
