@@ -46,6 +46,8 @@ class Result:
     ncand: dict = field(default_factory=dict)
     chosen: dict = field(default_factory=dict)   # cam -> Candidate used
     island: float = 0.0                   # summed island evidence, + at the pose's +x end
+    island_turned: bool = False           # the island turned the pose 180° from what the
+                                          # prediction (continuity) would have chosen
 
 
 def _closest_point(o1, d1, o2, d2):
@@ -175,6 +177,9 @@ class PhoneTracker:
         if abs(score) >= self.island_score:
             if score < 0:
                 pose, score = pose.flipped(), -score
+            if pred is not None:
+                by_continuity = self._orient(pose, pred, head)
+                res.island_turned = by_continuity is not pose
         else:
             pose = self._orient(pose, pred, head)
             score = self._island(fs, pose) if pose is not best[0] else score

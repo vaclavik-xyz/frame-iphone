@@ -17,25 +17,9 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fip.pose import model_corners  # noqa: E402
+from fip.identity import rectify  # noqa: E402
 from fip.sources.recording import RecordingSource  # noqa: E402
 from fip.tracker import SIDE, PhoneTracker  # noqa: E402
-
-
-def rectify(img, cam, pose, size, px_per_mm=1.0, margin_mm=8.0):
-    """Warp the fitted rectangle (grown by margin) to an upright crop. None if behind."""
-    L, S = size[0] * pose.scale, size[1] * pose.scale
-    m = margin_mm / 1000
-    big = model_corners((L + 2 * m, S + 2 * m))
-    pts = big @ pose.R.T + pose.t
-    uv, depth = cam.project(pts)
-    if (depth <= 0.05).any():
-        return None
-    w, h = int(round((L + 2 * m) * 1000 * px_per_mm)), int(round((S + 2 * m) * 1000 * px_per_mm))
-    # model_corners order: (-L,+S), (+L,+S), (+L,-S), (-L,-S); +y (short axis) up in the crop
-    dst = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32)
-    H = cv2.getPerspectiveTransform(uv.astype(np.float32), dst)
-    return cv2.warpPerspective(img, H, (w, h), flags=cv2.INTER_LINEAR)
 
 
 def main():

@@ -191,6 +191,9 @@ The tracker now sums the evidence over both cameras (+ at the +x end) and needs 
 while tracking it does not (a thumb may cover it). When seen, the island's end is the
 pose's +x end: the top. Result over the cuts: the false poses are gone (auto-far 4% → 0%),
 every other take's detection rate is unchanged, and the island was seen in 98-100% of the
-posed sets of the light takes (72% still-headstill, 50% still-headmove), always at +x, so
-no 180° flips. The cost: a screen showing only black is never acquired.
+posed sets of the light takes (72% still-headstill, 50% still-headmove). While tracking,
+the island never disagreed with the orientation continuity would have kept (0 sets over
+all takes; `tools/replay.py` counts them). The 180° turn seen in use-thumb before (the
+table above) came at a re-acquisition, where the island now sets the top. The cost: a
+screen showing only black is never acquired.
 

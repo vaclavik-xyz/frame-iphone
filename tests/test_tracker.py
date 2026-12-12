@@ -183,3 +183,16 @@ def test_island_sets_the_top_even_when_turned_over():
     truth = Pose(rodrigues([0.0, 0.0, np.pi]) @ rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
     r = PhoneTracker({c.name: c for c in cams}).step(frameset(cams, truth, head, 0))
     assert r.pose is not None and angle_deg(r.pose.R, truth.R) < 3.0
+
+
+def test_island_turning_the_continuity_choice_is_reported():
+    cams = head_cams()
+    head = np.eye(4)
+    tr = PhoneTracker({c.name: c for c in cams})
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    assert not tr.step(frameset(cams, truth, head, 0)).island_turned
+    # the phone turned 180 degrees about its normal between two sets: continuity alone would
+    # keep the old top; the island says otherwise
+    turned = Pose(truth.R @ np.diag([-1.0, -1.0, 1.0]), truth.t)
+    r = tr.step(frameset(cams, turned, head, 33_000_000))
+    assert r.island_turned and angle_deg(r.pose.R, turned.R) < 3.0
