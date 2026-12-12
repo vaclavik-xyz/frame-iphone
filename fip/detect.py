@@ -178,7 +178,8 @@ def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int 
 
 def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
                     levels=LEVELS, close_px: int = 7, min_solidity: float = MIN_SOLIDITY,
-                    downscale: int = 1, min_area: float = MIN_AREA, refine: bool = True) -> list[Candidate]:
+                    downscale: int = 1, min_area: float = MIN_AREA, max_area: float = MAX_AREA,
+                    refine: bool = True) -> list[Candidate]:
     """Lit-quad candidates in a grey image. roi: (x0, y0, x1, y1) to search only there.
     close_px: the closing kernel that fills the screen's content (icons, dark widgets);
     the tracker raises it, and lowers min_solidity, when it knows how big the screen is."""
@@ -188,7 +189,8 @@ def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
         small = cv2.resize(img, (img.shape[1] // downscale, img.shape[0] // downscale), interpolation=cv2.INTER_AREA)
         ms = None if mask is None else cv2.resize(mask, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST)
         out = find_candidates(small, ms, None, levels, max(3, close_px // downscale), min_solidity,
-                              downscale=1, min_area=MIN_AREA / downscale ** 2, refine=False)
+                              downscale=1, min_area=MIN_AREA / downscale ** 2,
+                              max_area=MAX_AREA / downscale ** 2, refine=False)
         for cand in out:
             cand.corners = refine_edges(img, (cand.corners + 0.5) * downscale - 0.5)
             cand.centre = cand.corners.mean(axis=0)
@@ -218,7 +220,7 @@ def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,
         cs, _ = cv2.findContours(bw, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for c in cs:
             area = cv2.contourArea(c)
-            if not min_area <= area <= MAX_AREA:
+            if not min_area <= area <= max_area:
                 continue
             hull_area = cv2.contourArea(cv2.convexHull(c))
             solidity = area / max(hull_area, 1.0)

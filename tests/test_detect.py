@@ -79,3 +79,12 @@ def test_half_size_search_lands_on_the_full_size_edges():
     assert len(cs) == 1
     d = np.linalg.norm(cs[0].corners[:, None] - truth[None], axis=2).min(axis=1)
     assert d.max() < 1.0, d
+
+
+def test_half_size_search_keeps_the_full_size_area_limits():
+    from fip.detect import MAX_AREA
+    img = np.full((1000, 1000), 40, np.uint8)
+    w = int(np.sqrt(MAX_AREA * 3))               # a 2:1 bright rectangle, 1.5x the full-size limit
+    cv2.rectangle(img, (100, 100), (100 + w, 100 + w // 2), 250, -1)
+    assert find_candidates(img) == []
+    assert find_candidates(img, downscale=2) == []

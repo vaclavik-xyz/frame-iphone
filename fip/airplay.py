@@ -22,9 +22,11 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+import cv2
 import numpy as np
 
 THUMB_LONG = 160          # the grey history's long side, px
+THUMB_EVERY = 3           # keep a grey copy of every 3rd frame (about 10 a second)
 
 
 @dataclass
@@ -87,13 +89,16 @@ class AirPlayFrames:
         finally:
             buf.unmap(info)
         t = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
-        grey = img[..., :3].mean(axis=2)
-        k = max(1, max(w, h) // THUMB_LONG)
-        thumb = grey[: h - h % k, : w - w % k].reshape(h // k, k, w // k, k).mean(axis=(1, 3)).astype(np.uint8)
+        thumb = None
+        if self.n % THUMB_EVERY == 0:
+            f = THUMB_LONG / max(w, h)
+            small = cv2.resize(img, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+            thumb = cv2.cvtColor(small, cv2.COLOR_RGBA2GRAY)
         with self.lock:
             self.n += 1
             self.latest = Mirror(img, t, self.n)
-            self.thumbs.append((t, thumb))
+            if thumb is not None:
+                self.thumbs.append((t, thumb))
 
     def get(self) -> Optional[Mirror]:
         with self.lock:

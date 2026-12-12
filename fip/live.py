@@ -146,7 +146,7 @@ class Live:
             self.tex.show(test_pattern())
         while True:
             t = now_ns()
-            if self.mirror is not None:
+            if self.mirror is not None and not self.a.test_pattern:
                 m = self.mirror.get()
                 if m is not None and m.n != last_frame:
                     last_frame = m.n
@@ -196,7 +196,8 @@ def main():
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')
     ap.add_argument('--port', type=int, default=38790, help="frame/airplay.sh's loopback port")
     ap.add_argument('--no-mirror', action='store_true', help='no AirPlay: draw a test card')
-    ap.add_argument('--test-pattern', action='store_true', help='draw the test card even with AirPlay')
+    ap.add_argument('--test-pattern', action='store_true',
+                    help='draw the test card instead of the mirror (frames are still read)')
     ap.add_argument('--log')
     a = ap.parse_args()
     app = Live(a)
