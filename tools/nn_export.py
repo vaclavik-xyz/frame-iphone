@@ -4,9 +4,9 @@ For each recording with a labels.jsonl (tools/nn_labels.py): the views where the
 wholly in the image (positives, with its four corners) and those where it is wholly off it
 (negatives), every --every-th labelled set. --negatives RECs adds every --neg-every-th set
 of takes with no phone in them, both cameras, as negatives. Images are written full size as
-JPEG (quality 95) to keep the transfer off the headset small.
+JPEG (quality 95 unless --quality) to keep the transfer off the headset small.
 
-usage: python tools/nn_export.py OUT REC... [--every 1] [--negatives REC...] [--neg-every 3]
+usage: python tools/nn_export.py OUT REC... [--every 1] [--negatives REC...] [--neg-every 3] [--quality 95]
 writes OUT/img/<take>_<set>_<cam>.jpg and OUT/manifest.jsonl:
 {"file", "take", "i", "cam", "src": "anchor" | "interp" | "none", "corners": [[u, v] x 4] | null}
 """
@@ -31,6 +31,7 @@ def main():
     ap.add_argument('--every', type=int, default=1)
     ap.add_argument('--negatives', nargs='*', default=[])
     ap.add_argument('--neg-every', type=int, default=3)
+    ap.add_argument('--quality', type=int, default=95, help='JPEG quality (85 keeps the transfer small)')
     a = ap.parse_args()
     os.makedirs(os.path.join(a.out, 'img'), exist_ok=True)
     man = open(os.path.join(a.out, 'manifest.jsonl'), 'a')
@@ -44,7 +45,7 @@ def main():
         if f is None:
             return 0
         name = 'img/%s_%05d_%s.jpg' % (take, i, k)
-        cv2.imwrite(os.path.join(a.out, name), f.image, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        cv2.imwrite(os.path.join(a.out, name), f.image, [cv2.IMWRITE_JPEG_QUALITY, a.quality])
         man.write(json.dumps({'file': name, 'take': take, 'i': i, 'cam': k, 'src': kind, 'corners': corners}) + '\n')
         return 1
 

@@ -13,7 +13,7 @@ Output, one JSON line per labelled set: {"i": set index, "t_ns": ..., "src": "an
 "partial"}}: corners when the screen is wholly in that camera's image; "out" when wholly
 off it (behind, or beyond one edge), so that view shows no screen.
 
-usage: python tools/nn_labels.py REC [--out labels.jsonl] [--max-gap 0.35] [--every 1]
+usage: python tools/nn_labels.py REC [--out labels.jsonl] [--max-gap 0.35] [--flash]
 """
 from __future__ import annotations
 
@@ -50,6 +50,36 @@ def anchors(src: RecordingSource, every: int = 1):
         if len(r.chosen) < 2 or any(c.mean_in < ANCHOR_LIT for c in r.chosen.values()):
             continue                                   # a cross-camera pose or a dim screen
         out.append((i, r.t_ns, r.world.copy(), p.scale))
+    return out
+
+
+def independent_anchors(src: RecordingSource, near_m: float = 0.05, near_s: float = 0.6, max_rms: float = ANCHOR_RMS):
+    """Like anchors(), but every set on its own: the lit-quad candidates at full size in
+    both cameras and the best stereo pose of the screen's size, without the tracker's
+    continuity or the island. For flash takes, where the tracker loses the screen in every
+    content phase and a white phase is too short to acquire it again. A pose counts only
+    when another one lies within near_m of it within near_s (a lone pose may be a lamp)."""
+    from fip.detect import find_candidates
+    tr = PhoneTracker(src.cameras())
+    raw = []
+    for i in range(len(src)):
+        fs = src.read(i)
+        f = fs.frames.get(SIDE[0]) or fs.frames.get(SIDE[1])
+        if f is None or f.head_pose is None:
+            continue
+        cands = {k: find_candidates(fs.frames[k].image, tr.masks[k]) for k in SIDE if k in fs.frames}
+        ok = [(p, ch) for p, ch in tr._stereo(cands)
+              if p.rms_rad <= max_rms and ANCHOR_SCALE[0] < p.scale < ANCHOR_SCALE[1]
+              and all(c.mean_in >= ANCHOR_LIT for c in ch.values())]
+        if not ok:
+            continue
+        p = min(ok, key=lambda pc: pc[0].rms_rad)[0]
+        raw.append((i, fs.t_ns, f.head_pose @ tr._to4(p), p.scale))
+    out = []
+    for k, (i, t, W, sc) in enumerate(raw):
+        if any(j != k and abs(raw[j][1] - t) < near_s * 1e9 and np.linalg.norm(raw[j][2][:3, 3] - W[:3, 3]) < near_m
+               for j in range(max(0, k - 20), min(len(raw), k + 21))):
+            out.append((i, t, W, sc))
     return out
 
 
@@ -121,9 +151,14 @@ def main():
     ap.add_argument('rec')
     ap.add_argument('--out')
     ap.add_argument('--max-gap', type=float, default=0.35)
+    ap.add_argument('--anchor-rms', type=float, default=ANCHOR_RMS, help='with --flash (rad)')
+    ap.add_argument('--flash', action='store_true',
+                    help='a frame/flash take: anchors set by set (independent_anchors), gaps up to 0.45 s')
     a = ap.parse_args()
     src = RecordingSource(a.rec)
-    anc = anchors(src)
+    anc = independent_anchors(src, max_rms=a.anchor_rms) if a.flash else anchors(src)
+    if a.flash and a.max_gap == 0.35:
+        a.max_gap = 0.45
     if not anc:
         print('%s: no anchors' % a.rec)
         return

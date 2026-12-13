@@ -51,3 +51,33 @@ what limits it now. v1's probability maps also showed holes in large saturated s
 half size (whether v2/v3 still have them is not looked at). No network has yet seen a dark
 screen (the flash take is needed for that): v2 found nothing in session 1's auto-near take
 (a dark screen in view).
+
+### With the flash take (2026-12-13 night)
+
+Two takes, 20 sets/s: `20261213-212306-flash` (90 s: the flash page in the hand, then on
+the desk) and `20261213-212441-real-content` (60 s, meant to be the home screen and apps,
+but the lit-quad timeline keeps the page's 200/300 ms rhythm through most of it: mostly
+the flash page again, in the hand). In the flash take the tracker loses the phone in every
+content phase and rarely acquires it again within a 200 ms white phase, so its labels come
+from `nn_labels.py --flash`: every set on its own (lit-quad candidates, stereo, the screen's
+size, rms up to 4 mrad; a pose counts when another lies within 5 cm in 0.6 s), gaps up to
+0.45 s interpolated: 306 anchors and 166 interpolated sets of 1351 (943 views). Drawn, the
+anchors lie on the screen; some interpolated outlines are a few pixels off (the phone was
+moved fast).
+
+v4 = v3's data plus the flash take (sets < 1100; 2430 positive views), 60 epochs. Results
+(real-content held out entirely):
+
+| | lit-quad detector | v4 |
+|---|---|---|
+| real-content, labelled views (lit moments only, `nn_eval.py`): found / corners median, p90 / extra | 92% / 1.09, 3.97 px / 1.02 | 84% / 1.29, 3.50 px / 0.07 |
+| in-hand-desk, sets >= 300: found / corners | 99% / 0.91 px | 95% / 1.21 px |
+| real-content through the tracker (`replay.py`): stereo / mono / none | 52% / 7% / 41% | lit + net: 57% / 17% / 26%; net alone: 60% / 21% / 19% |
+| jumps over 5 cm between poses < 100 ms apart | 0 of 533 | 0 of 664 (lit + net), 0 of 733 (net alone) |
+| no-phone take, auto-near take: candidates | - | 0 |
+
+The network alone keeps the phone through the content phases that the lit-quad detector
+loses (dark screens, text, the home-screen grid). Where the screen is lit, the lit-quad
+detector still finds a few percent more and puts the corners 0.1-0.3 px closer. Not yet
+shown: a real home screen and real apps over a longer stretch, and the live overlay with
+the network. `models/screen.onnx` is v4 (1.1 MB).
