@@ -188,3 +188,25 @@ Run as in docs/live-test.md step 1; logs in `~/frame-iphone-live/` on the Frame 
 - **CPU:** with Frametop's desktop stopped, its plasmashell stayed behind at 100% of a core;
   the tracker's whole-image search (while lost) took about 1.5 cores and 100-150 ms a step.
   Frame temperatures read 73-93 degC.
+
+## Live test 2 (2026-12-13 evening, headset worn, test card)
+
+Same setup as live test 1, with the two in-hand fixes deployed (`t7`; images saved while
+lost in `~/frame-iphone-live/lost-t7`). The wearer: in the hand it doesn't work again.
+
+- **What the saved images show** (120 sets, about one every 0.5 s while lost): the phone
+  lying on the desk with a white note, seen in both cameras and paired by stereo in 43 of
+  them (scale 0.92, 0.55 m, rms about 1 mrad) but never with the island (score 0: the screen
+  is saturated edge to edge, the island is a couple of pixels there and gone); and in the
+  hand, the home screen or Control Centre: the phone's patch at threshold 100 had solidity
+  0.78 (needed 0.80), and where a wider closing let it through, the corners fitted 2-4 px
+  off and the stereo pair missed the ray fit (rms 7 mrad against 4). Not fixed yet: no take
+  of the phone in the hand with ordinary content exists (below).
+- **Two takes, 20 sets/s, 40 s each:** `20261213-181118-inhand-content` was meant to be the
+  phone in the hand with the home screen, but the wearer could not read the instructions
+  (the chat is not visible in the headset with Frametop's desktop stopped): it is the
+  phone lying on the desk with a white note while the wearer types, a lit wall TV and the
+  monitors in view. `20261213-181222-desk-pickup`: a white note at full brightness, lying
+  on the desk, picked up, put down, picked up.
+- **The cameras deliver nothing while the headset is not worn** (ft-camd: 0.0 fps from
+  18:03, back to 30 fps when worn).

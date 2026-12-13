@@ -295,6 +295,27 @@ earlier cuts:
   Earlier cuts: landscape 36% -> 49%, use-thumb 83% -> 86%, light-auto-far 91% -> 94%,
   the rest unchanged; still no pose in the takes without a lit screen.
 
-Still open from the live test: acquiring a phone that lies on the desk (the island isn't
-seen there), the card wandering 1-2 cm with head turns (docs/measurements.md), and dark
-screen content.
+### Acquiring without the island (2026-12-13 evening)
+
+A saturated screen lying on the desk at 0.5-0.7 m is paired by stereo with the right size
+and a good ray fit, but its island is gone (live test 2, docs/measurements.md), so it was
+never acquired. `PhoneTracker._steady` now also acquires a stereo pose without the island
+when its size is the screen's (scale 0.85-1.0: the detected outline measures 0.88-0.92 of
+the model in every take) and it has stayed within 15 mm in the world for 6 of the sets of
+the last second. The top is then guessed (the long axis's end that points up) until the
+island is seen. Over every recording (`tools/replay.py`):
+
+| take | posed before | posed after | acquired without the island |
+|---|---|---|---|
+| inhand-content (phone on the desk, wall TV and monitors in view) | 5% | 99% | 1 |
+| desk-pickup | 65% | 97% | 1 |
+| nophone, auto-near/far, max-near/far, max-dark (no lit screen) | 0% | 0% | 0 |
+| every other take | unchanged | unchanged | 0 |
+
+The overlay sheets show the fitted outline on the phone on the mouse pad in both takes;
+the world position's spread around its median in them is 3.4 and 3.7 mm (median). The
+risk it brings: something phone-sized, flat, lit and still (a small lit panel) could now
+be acquired; none was in these takes.
+
+Still open: the phone in the hand with ordinary (home screen, dark) content (no take of it
+yet), the card wandering 1-2 cm with head turns (docs/measurements.md), and dark screens.

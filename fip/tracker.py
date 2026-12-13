@@ -10,8 +10,10 @@ Per FrameSet (fip.source):
 3. Choice: the pose nearest the prediction while tracking. Acquiring (no prediction, or
    a stereo pose far from it), a pose counts only when the Dynamic Island is seen
    (fip.identity): that turns away bright blobs that pass the quad tests (a lamp, a
-   window). Without a stereo pose, one camera's pose (known size) is used only near the
-   prediction.
+   window). Or, without the island (a saturated screen at arm's length hides it), when a
+   stereo pose of the screen's measured size has stayed in one place in the world for a
+   few sets (``_steady``). Without a stereo pose, one camera's pose
+   (known size) is used only near the prediction.
 4. Which end is the top (the 180° ambiguity of a rectangle): the island's end, +x, when it
    is seen; otherwise the turn nearest the previous pose.
 
@@ -50,6 +52,7 @@ class Result:
     island_turned: bool = False           # the island turned the pose 180° from what the
                                           # prediction (continuity) would have chosen
     island_mm: Optional[float] = None     # running median: island centre below the pose's +x edge
+    steady: bool = False                  # acquired without the island (PhoneTracker._steady)
 
 
 def _closest_point(o1, d1, o2, d2):
@@ -69,7 +72,8 @@ class PhoneTracker:
     def __init__(self, cams: dict[str, Camera], size=DEFAULT_SIZE, max_miss=0.02,
                  scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
-                 island_score=80.0, island_dip=100.0, full_res_every=3):
+                 island_score=80.0, island_dip=100.0, full_res_every=3,
+                 steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0)):
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
@@ -79,6 +83,9 @@ class PhoneTracker:
         self.require_island = require_island
         self.island_score, self.island_dip = island_score, island_dip
         self.full_res_every = full_res_every
+        self.steady_n, self.steady_s, self.steady_m = steady_n, steady_s, steady_m
+        self.steady_scale = steady_scale
+        self.steady_seen: list[tuple[int, np.ndarray]] = []   # (t, world position) while acquiring
         self.lost = 0                              # sets in a row without a pose
         self.island_mm: list[float] = []           # recent island_from_edge measurements
         self.island_every = 5                      # measure it every 5th posed set (4 px/mm crops)
@@ -210,8 +217,12 @@ class PhoneTracker:
                     best, score = p, sc
                     break
             if best is None:
-                res.kind = 'none'
-                return res
+                best = self._steady(fs, poses, head)
+                if best is None:
+                    res.kind = 'none'
+                    return res
+                res.steady = True
+                score = self._island(fs, best[0])
         pose, chosen = best
         if abs(score) >= self.island_score:
             if score < 0:
@@ -240,6 +251,26 @@ class PhoneTracker:
         res.world = Mw if head is not None else None
         self.prev2, self.prev = self.prev, (fs.t_ns, Mw)
         return res
+
+    def _steady(self, fs: FrameSet, poses, head):
+        """Acquiring without the island: the best-fitting stereo pose of the phone's size, once
+        it has stayed in one place in the world for steady_n of the sets in the last steady_s
+        seconds. A saturated screen at arm's length or on the desk hides the island (it is
+        about 2 px there, 2026-12-13 live test), but it doesn't move while the head does."""
+        if not self.steady_n:
+            return None
+        lo, hi = self.steady_scale
+        fit = [p for p in poses if lo < p[0].scale < hi]
+        self.steady_seen = [(t, w) for t, w in self.steady_seen if fs.t_ns - t < self.steady_s * 1e9]
+        if not fit:
+            return None
+        best = min(fit, key=lambda p: p[0].rms_rad + 0.01 * abs(p[0].scale - 1.0))
+        w = (head @ self._to4(best[0]))[:3, 3] if head is not None else best[0].t
+        self.steady_seen.append((fs.t_ns, w))
+        if sum(np.linalg.norm(v - w) < self.steady_m for _, v in self.steady_seen) < self.steady_n:
+            return None
+        self.steady_seen = []
+        return best
 
     def _island(self, fs: FrameSet, pose: Pose) -> float:
         """Island evidence summed over the side cameras: + at the pose's +x end, - at -x,

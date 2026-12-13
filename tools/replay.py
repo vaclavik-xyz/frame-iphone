@@ -69,7 +69,7 @@ def run(rec, a, rows):
         row = dict(take=take, set=i, t_ms=round((r.t_ns - results[0].t_ns) / 1e6, 1), kind=r.kind,
                    cand_l=r.ncand.get('slam_left', 0), cand_r=r.ncand.get('slam_right', 0))
         if r.pose is not None:
-            row.update(island=round(r.island, 1), island_turned=int(r.island_turned), dist=round(float(np.linalg.norm(r.pose.t)), 4), scale=round(r.pose.scale, 4),
+            row.update(island=round(r.island, 1), island_turned=int(r.island_turned), steady=int(r.steady), dist=round(float(np.linalg.norm(r.pose.t)), 4), scale=round(r.pose.scale, 4),
                        rms_mrad=round(r.pose.rms_rad * 1000, 3))
             if r.world is not None:
                 row.update(wx=r.world[0, 3], wy=r.world[1, 3], wz=r.world[2, 3])
@@ -92,6 +92,7 @@ def run(rec, a, rows):
         isl = np.array([r.island for r in posed])
         print('  island seen in %.0f%% of posed sets; it turned the continuity choice 180 deg in %d'
               % (100 * np.mean(np.abs(isl) >= tr.island_score), sum(r.island_turned for r in posed)))
+        print('  acquired without the island (steady): %d times' % sum(r.steady for r in posed))
     jumps = 0
     for p, q in zip(posed, posed[1:]):
         if q.t_ns - p.t_ns < 100_000_000:

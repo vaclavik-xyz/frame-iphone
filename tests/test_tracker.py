@@ -176,6 +176,53 @@ def test_acquiring_needs_the_island():
     assert PhoneTracker({c.name: c for c in cams}, require_island=False).step(fs).pose is not None
 
 
+# the real screen's detected outline: 0.92 of the model's size in every take (148 x 72 mm,
+# docs/detection.md); steady acquisition only takes poses of about that size
+REAL_OUTLINE = (0.149, 0.0718)
+
+
+def _islandless(cams, truth, head, t, size=REAL_OUTLINE):
+    fs = frameset(cams, truth, head, t)
+    for c in cams:
+        fs.frames[c.name] = CameraFrame(c.name, render(c, truth, size=size, island=False), t, c, head)
+    return fs
+
+
+def test_a_still_screen_without_the_island_is_acquired_once_steady():
+    # a saturated screen at arm's length or on the desk hides the island (2026-12-13); it is
+    # taken once it has stayed put in the world for steady_n sets, while the head moves
+    cams = head_cams()
+    tr = PhoneTracker({c.name: c for c in cams})
+    world = np.eye(4)
+    world[:3, :3] = rodrigues([0.2, -0.3, 0.1])
+    world[:3, 3] = [0.02, 1.5, -0.42]
+    kinds = []
+    for i in range(tr.steady_n):
+        head = np.eye(4)
+        head[:3, :3] = rodrigues([0.0, 0.03 * i, 0.0])          # the head turns, the phone stays
+        head[:3, 3] = [0.0, 1.6, 0.0]
+        rel = np.linalg.inv(head) @ world
+        r = tr.step(_islandless(cams, Pose(rel[:3, :3], rel[:3, 3]), head, i * 50_000_000))
+        kinds.append(r.kind)
+    assert kinds[:-1] == ['none'] * (tr.steady_n - 1)
+    assert kinds[-1] == 'stereo' and r.steady
+    assert np.linalg.norm(r.world[:3, 3] - world[:3, 3]) < 0.006
+
+
+def test_a_moving_or_wrongly_sized_quad_without_the_island_is_not_acquired():
+    cams = head_cams()
+    head = np.eye(4)
+    R = rodrigues([0.2, -0.3, 0.1])
+    tr = PhoneTracker({c.name: c for c in cams})
+    for i in range(3 * tr.steady_n):                             # moving 3 cm a set
+        truth = Pose(R, np.array([-0.15 + 0.03 * (i % 10), -0.1, -0.42]))
+        assert tr.step(_islandless(cams, truth, head, i * 50_000_000)).pose is None
+    tr = PhoneTracker({c.name: c for c in cams})
+    truth = Pose(R, np.array([0.02, -0.1, -0.42]))
+    for i in range(3 * tr.steady_n):                             # still, but 15% too big
+        assert tr.step(_islandless(cams, truth, head, i * 50_000_000, size=(0.172, 0.083))).pose is None
+
+
 def test_island_sets_the_top_even_when_turned_over():
     cams = head_cams()
     head = np.eye(4)
