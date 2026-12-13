@@ -8,7 +8,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 cd "$repo"
 [ -d .venv ] || python3 -m venv --system-site-packages .venv
-.venv/bin/pip install -q "numpy>=2" "opencv-python-headless>=4.10" openvr
+.venv/bin/pip install -q "numpy>=2" "opencv-python-headless>=4.10" "pillow>=10" openvr
 lib=$(.venv/bin/python -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("openvr").origin))')
 ln -sf /usr/lib/libopenvr_api.so "$lib/libopenvr_api_64.so"
 .venv/bin/python -c 'import numpy, cv2, openvr, gi; print("venv ok")'
