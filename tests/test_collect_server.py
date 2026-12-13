@@ -287,9 +287,11 @@ def test_cli_refuses_when_live_running(monkeypatch, tmp_path, capsys):
     assert 'fip.live' in capsys.readouterr().err
 
 
-def test_missing_panel_warns_and_continues(capsys):
+def test_missing_panel_warns_and_continues(capsys, monkeypatch):
+    import sys
     from fip.collect import server as srv_mod
 
+    monkeypatch.setitem(sys.modules, 'fip.collect.panel', None)    # as if the module weren't there
     stop = threading.Event()
     t = srv_mod._start_panel('http://127.0.0.1:8765/state', stop)
     assert t is None
