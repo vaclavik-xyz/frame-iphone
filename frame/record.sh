@@ -94,16 +94,17 @@ fi
 pidfile="$dir/ft-hands.pid"
 stop_poselog() {
   local p
-  for p in $(pgrep -x fip-poselog); do
-    grep -qF "$dir/poses.jsonl" "/proc/$p/cmdline" 2>/dev/null && kill -INT "$p" 2>/dev/null
+  for p in $(pgrep -x fip-poselog || true); do
+    grep -qF "$dir/poses.jsonl" "/proc/$p/cmdline" 2>/dev/null && kill -INT "$p" 2>/dev/null || true
   done
   return 0
 }
 stop_all() {
   stop_poselog
-  [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1
+  [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1 || true
   if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
-    systemctl --user stop fip-camd.service 2>/dev/null
+    systemctl --user stop fip-camd.service 2>/dev/null || true
+    started_camd=0
   fi
   return 0
 }
