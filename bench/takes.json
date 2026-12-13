@@ -1,0 +1,22 @@
+{
+  "takes": [
+    {
+      "name": "20261213-212441-real-content",
+      "path": "/home/steamos/frame-iphone-rec/20261213-212441-real-content",
+      "role": "positive"
+    },
+    {
+      "name": "20261213-212306-flash",
+      "path": "/home/steamos/frame-iphone-rec/20261213-212306-flash",
+      "role": "positive",
+      "from_set": 1100,
+      "top_reliable": false
+    },
+    {
+      "name": "20261213-161537-inhand-desk",
+      "path": "/home/steamos/frame-iphone-rec/20261213-161537-inhand-desk",
+      "role": "positive",
+      "from_set": 300
+    }
+  ]
+}

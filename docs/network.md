@@ -80,4 +80,6 @@ The network alone keeps the phone through the content phases that the lit-quad d
 loses (dark screens, text, the home-screen grid). Where the screen is lit, the lit-quad
 detector still finds a few percent more and puts the corners 0.1-0.3 px closer. Not yet
 shown: a real home screen and real apps over a longer stretch, and the live overlay with
-the network. `models/screen.onnx` is v4 (1.1 MB).
+the network. `models/screen.onnx` is v4 (1.1 MB); its training manifest (`models/screen.json`,
+written after the fact) records the takes and set ranges trained on so `tools/bench.py` can
+refuse overlapping benchmark takes.
