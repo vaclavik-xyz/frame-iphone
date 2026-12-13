@@ -30,6 +30,7 @@ import time
 import numpy as np
 
 from . import factory_calib
+from .bezel import PhoneBezel
 from .display import anchored_offset, overlay_matrix, overlay_width
 from .identity import ISLAND_FROM_TOP_MM
 from .filter import PoseFilter
@@ -113,6 +114,8 @@ class Live:
         self.lock = threading.Lock()
         self.seen_ns = 0
         self.offset_x = 0.0
+        self.bezel = None if getattr(a, 'no_bezel', False) else PhoneBezel()
+        self.width_m: float | None = None
         self.follow = HandFollow()
         self.hands = None if a.no_hands else HandsReader()
         self.stats = dict(sets=0, posed=0, step_ms=[], kinds={})
@@ -253,7 +256,10 @@ class Live:
         last_frame = -1
         landscape = False
         if self.a.test_pattern or self.mirror is None:
-            self.tex.show(test_pattern())
+            pat = test_pattern()
+            if self.bezel is not None:
+                pat, self.width_m = self.bezel.apply(pat)
+            self.tex.show(pat)
         while True:
             t = now_ns()
             if self.mirror is not None and not self.a.test_pattern:
@@ -261,8 +267,13 @@ class Live:
                 if m is not None and m.n != last_frame:
                     last_frame = m.n
                     landscape = m.image.shape[1] > m.image.shape[0]
+                    frame = m.image
+                    if self.bezel is not None:
+                        frame, self.width_m = self.bezel.apply(frame)
+                    else:
+                        self.width_m = None
                     try:
-                        self.tex.show(m.image)
+                        self.tex.show(frame)
                     except RuntimeError as e:
                         print('mirror frame not shown: %s' % e, file=sys.stderr)
             with self.lock:
@@ -279,7 +290,8 @@ class Live:
             O = None
             if show:
                 O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
-                self.ov.setOverlayWidthInMeters(self.handle, overlay_width(landscape))
+                w_m = self.width_m if self.width_m is not None else overlay_width(landscape)
+                self.ov.setOverlayWidthInMeters(self.handle, w_m)
                 self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(O))
             if show != shown:
                 (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
@@ -316,6 +328,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')
     ap.add_argument('--port', type=int, default=38790, help="frame/airplay.sh's loopback port")
     ap.add_argument('--no-mirror', action='store_true', help='no AirPlay: draw a test card')
+    ap.add_argument('--no-bezel', action='store_true', help='draw raw sharp rectangle without iPhone bezel/rounded corners')
     ap.add_argument('--test-pattern', action='store_true',
                     help='draw the test card instead of the mirror (frames are still read)')
     ap.add_argument('--island-from-top', type=float, default=ISLAND_FROM_TOP_MM,
