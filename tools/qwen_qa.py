@@ -93,11 +93,12 @@ def call_vision(
     jpeg_bytes: bytes,
     *,
     timeout: float = 60.0,
-    max_tokens: int = 256,
+    max_tokens: int = 1024,
+    thinking_budget: int | None = 128,
 ) -> dict[str, Any]:
     """Send one JPEG image + prompt to an OpenAI-compatible vision endpoint and parse JSON."""
     b64 = base64.b64encode(jpeg_bytes).decode('ascii')
-    payload = {
+    payload: dict[str, Any] = {
         'model': model,
         'messages': [{
             'role': 'user',
@@ -109,6 +110,8 @@ def call_vision(
         'max_tokens': max_tokens,
         'temperature': 0.0,
     }
+    if thinking_budget is not None:
+        payload['thinking_budget'] = thinking_budget
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode('utf-8'),
