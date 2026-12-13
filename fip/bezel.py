@@ -95,8 +95,10 @@ class PhoneBezel:
             (slice(h - c_sz, h), slice(w - c_sz, w)),
         ):
             a = scr_cov[ys, xs, None]
-            bg = base[pad + ys.start:pad + ys.stop, pad + xs.start:pad + xs.stop, :3].astype(np.float32) * (1.0 - a)
-            corners.append((ys, xs, a, bg))
+            base_patch = base[pad + ys.start:pad + ys.stop, pad + xs.start:pad + xs.stop]
+            bg = base_patch[..., :3].astype(np.float32) * (1.0 - a)
+            alpha = base_patch[..., 3].copy()
+            corners.append((ys, xs, a, bg, alpha))
         # Exact physical width of the padded overlay so inner display stays SCREEN_M
         total_width_m = width_m * (W / float(w))
 
@@ -117,7 +119,8 @@ class PhoneBezel:
         roi = out[py:py + h, px:px + w]
         roi[:] = img
         roi[..., 3] = 255
-        for ys, xs, a, bg in corners:
+        for ys, xs, a, bg, alpha in corners:
             blended = img[ys, xs, :3].astype(np.float32) * a + bg
             roi[ys, xs, :3] = np.clip(blended, 0, 255).astype(np.uint8)
+            roi[ys, xs, 3] = alpha
         return out, total_width_m
