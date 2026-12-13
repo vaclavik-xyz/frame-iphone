@@ -265,3 +265,32 @@ def test_run_skips_check_and_export_when_no_anchors(tmp_path: Path):
     assert take['anchors'] == 0
     assert take['interpolated'] == 0
     assert take['views'] is None
+
+
+def test_rerun_does_not_export_again_and_failures_show(tmp_path: Path, monkeypatch):
+    # Roborev (b4c7630): nn_export appends to the export's manifest, so a second run must not
+    # export a take again; a failed step must make main() return non-zero
+    from fip.collect import process as proc
+
+    session_path = tmp_path / 'session.json'
+    session_path.write_text(json.dumps(_sample_session()), encoding='utf-8')
+    ran: list[list[str]] = []
+
+    def ok_runner(cmd):
+        ran.append(cmd)
+        tool = _tool_of(cmd)
+        if tool == 'nn_labels.py':
+            return _FakeCompleted(0, 'x: 10 sets, 5 anchors, 2 interpolated, scale 0.9 -> l\n')
+        if tool == 'nn_export.py':
+            return _FakeCompleted(0, 'x: 9 positive, 0 negative views\n')
+        return _FakeCompleted(0, '')
+
+    run(str(session_path), runner=ok_runner)
+    first = len([c for c in ran if _tool_of(c) == 'nn_export.py'])
+    run(str(session_path), runner=ok_runner)
+    assert first == 1
+    assert len([c for c in ran if _tool_of(c) == 'nn_export.py']) == 1
+
+    session_path.write_text(json.dumps(_sample_session()), encoding='utf-8')
+    monkeypatch.setattr(proc, '_default_runner', lambda cmd: _FakeCompleted(1, '', 'boom'))
+    assert proc.main([str(session_path)]) == 1

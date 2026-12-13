@@ -114,16 +114,23 @@ def run(
 
     bench_entries: list[dict[str, str]] = []
     summary_rows: list[str] = []
+    failed = 0
 
     for step, take, cmds in planned:
         take_path = str(take['take'])
         take_base = os.path.basename(take_path.rstrip('/')) or take.get('name', '')
         role = take.get('role', step.get('role', 'train'))
+        if take.get('processed'):
+            # a re-run: nn_export appends to the export's manifest, so exporting a take again
+            # would duplicate its rows in the training data
+            summary_rows.append(f"{take_base} ({role}): already processed")
+            continue
 
         anchors: int | None = None
         interpolated: int | None = None
         views: int | None = None
         can_use_labels = True
+        take_failed = False
 
         for kind, cmd in cmds:
             if kind in ('check', 'export') and not can_use_labels:
@@ -139,6 +146,8 @@ def run(
                 )
                 if kind == 'labels':
                     can_use_labels = False
+                failed += 1
+                take_failed = True
                 continue
 
             if kind == 'labels':
@@ -160,6 +169,7 @@ def run(
         take['anchors'] = anchors
         take['interpolated'] = interpolated
         take['views'] = views
+        take['processed'] = not take_failed
 
         summary_rows.append(
             f"{take_base} ({role}): sets={take.get('sets')}, anchors={anchors}, "
@@ -185,6 +195,7 @@ def run(
         print('\nbench/takes.json entries (bench and negative takes):')
         print(json.dumps(bench_entries, indent=2, ensure_ascii=False))
 
+    session['_failed_steps'] = failed
     return session
 
 
@@ -193,8 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('session', help='Path to session.json or its session directory')
     ap.add_argument('--export-root', default=None, help='Export root (default: ~/fip-nn)')
     args = ap.parse_args(argv)
-    run(args.session, export_root=args.export_root)
-    return 0
+    session = run(args.session, export_root=args.export_root)
+    return 1 if session.get('_failed_steps') else 0
 
 
 if __name__ == '__main__':

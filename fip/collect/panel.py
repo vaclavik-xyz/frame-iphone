@@ -484,13 +484,19 @@ def run_panel(state_url: str, stop: threading.Event) -> None:
                     if key != last_key:
                         img = render_panel(state)
                         try:
-                            tex.show(img)
+                            ok = tex.show(img)
+                        except RuntimeError as e:
+                            ok = False
+                            print(f"collect panel texture not shown: {e}", file=sys.stderr)
+                        if ok is False:
+                            # SharedTexture.show signals a failed buffer write by returning
+                            # False: keep last_key so the next poll draws it again
+                            print("collect panel texture not shown; retrying", file=sys.stderr)
+                        else:
                             last_key = key
                             if not shown:
                                 ov.showOverlay(handle)
                                 shown = True
-                        except RuntimeError as e:
-                            print(f"collect panel texture not shown: {e}", file=sys.stderr)
 
             while vr_sys.pollNextEvent(ev):
                 if ev.eventType == openvr.VREvent_Quit:
