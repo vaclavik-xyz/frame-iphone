@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sběr dat">
+<title>Sběr dat</title>
+<style>
+  :root {
+    --bg: #0b0d11;
+    --surface: #151922;
+    --border: #2a3140;
+    --fg: #f5f7fa;
+    --muted: #9aa4b5;
+    --primary: #1f9d55;
+    --primary-active: #187d43;
+    --secondary: #252c38;
+    --secondary-active: #323b4b;
+    --danger: #ff5a5f;
+    --danger-bg: rgba(255, 90, 95, 0.14);
+    --ok: #38d37c;
+    --ok-bg: rgba(56, 211, 124, 0.14);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: none;
+    touch-action: none;
+  }
+  .screen {
+    position: fixed;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: max(22px, env(safe-area-inset-top)) 20px max(22px, env(safe-area-inset-bottom));
+    gap: 20px;
+    background: var(--bg);
+  }
+  .screen.active { display: flex; }
+
+  .top-bar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 1.05rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .step-meta {
+    font-size: 0.92rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .body-center {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 18px;
+    overflow-y: auto;
+  }
+  .instruction {
+    margin: 0;
+    font-size: clamp(1.55rem, 6.4vw, 2.25rem);
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  button {
+    appearance: none;
+    border: none;
+    border-radius: 16px;
+    font-family: inherit;
+    font-weight: 700;
+    color: var(--fg);
+    cursor: pointer;
+    transition: transform 60ms ease, opacity 120ms ease, background-color 120ms ease;
+  }
+  button:active { transform: scale(0.985); }
+  button:disabled { opacity: 0.5; cursor: default; }
+
+  .btn-primary {
+    width: 100%;
+    min-height: 78px;
+    padding: 16px 24px;
+    font-size: 1.65rem;
+    background: var(--primary);
+  }
+  .btn-primary:active { background: var(--primary-active); }
+
+  .btn-secondary {
+    width: 100%;
+    min-height: 66px;
+    padding: 14px 24px;
+    font-size: 1.4rem;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+  }
+  .btn-secondary:active { background: var(--secondary-active); }
+
+  .btn-end {
+    align-self: center;
+    min-width: 140px;
+    min-height: 46px;
+    padding: 10px 22px;
+    margin-top: 4px;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .btn-end:active { background: var(--surface); color: var(--fg); }
+
+  #screen-countdown {
+    align-items: center;
+    justify-content: center;
+  }
+  #countdown-num {
+    font-size: clamp(9rem, 48vw, 18rem);
+    font-weight: 800;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+  }
+
+  #screen-free {
+    background: #000;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  #free-text {
+    margin: 0;
+    max-width: 24ch;
+    font-size: clamp(1.4rem, 5.6vw, 1.95rem);
+    line-height: 1.4;
+    font-weight: 500;
+    color: #fff;
+  }
+
+  #screen-none {
+    background: #000;
+  }
+
+  .review-card {
+    padding: 24px 20px;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .review-card.ok {
+    border-color: rgba(56, 211, 124, 0.45);
+    background: var(--ok-bg);
+  }
+  .review-card.fail {
+    border-color: rgba(255, 90, 95, 0.55);
+    background: var(--danger-bg);
+  }
+  .review-status {
+    margin: 0;
+    font-size: clamp(1.55rem, 6.2vw, 2.15rem);
+    line-height: 1.3;
+    font-weight: 700;
+    word-break: break-word;
+  }
+  .review-card.ok .review-status { color: var(--ok); }
+  .review-card.fail .review-status { color: var(--danger); }
+
+  #screen-done, #screen-connecting {
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  .done-title {
+    margin: 0;
+    font-size: clamp(1.9rem, 7.5vw, 2.6rem);
+    font-weight: 700;
+  }
+  .done-sub {
+    margin: 12px 0 0;
+    font-size: 1.05rem;
+    color: var(--muted);
+  }
+  #conn-banner {
+    position: fixed;
+    top: max(10px, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(255, 90, 95, 0.92);
+    color: #fff;
+    font-size: 0.88rem;
+    font-weight: 600;
+    display: none;
+    z-index: 20;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="conn-banner">Spojení přerušeno…</div>
+
+<main id="screen-connecting" class="screen active">
+  <p class="done-sub" style="font-size: 1.3rem;">Připojování…</p>
+</main>
+
+<main id="screen-ready" class="screen">
+  <div class="top-bar">
+    <span id="ready-step">Krok 1 / 1</span>
+    <span id="ready-meta" class="step-meta"></span>
+  </div>
+  <div class="body-center">
+    <p id="ready-instruction" class="instruction"></p>
+  </div>
+  <div class="actions">
+    <button id="btn-ready-primary" class="btn-primary" type="button">Start</button>
+    <button id="btn-ready-end" class="btn-end" type="button">Konec</button>
+  </div>
+</main>
+
+<main id="screen-countdown" class="screen">
+  <div id="countdown-num">3</div>
+</main>
+
+<main id="screen-free" class="screen">
+  <p id="free-text">Teď přepni do svých aplikací. Zpět sem po zvuku/vibraci není potřeba — krok skončí sám.</p>
+</main>
+
+<main id="screen-none" class="screen"></main>
+
+<main id="screen-review" class="screen">
+  <div class="top-bar">
+    <span id="review-step">Krok 1 / 1</span>
+    <span id="review-meta" class="step-meta"></span>
+  </div>
+  <div class="body-center">
+    <div id="review-card" class="review-card">
+      <p id="review-status" class="review-status"></p>
+    </div>
+  </div>
+  <div class="actions">
+    <button id="btn-review-next" class="btn-primary" type="button">Další</button>
+    <button id="btn-review-repeat" class="btn-secondary" type="button">Opakovat</button>
+    <button id="btn-review-end" class="btn-end" type="button">Konec</button>
+  </div>
+</main>
+
+<main id="screen-done" class="screen">
+  <div>
+    <h1 class="done-title">Sezení skončilo</h1>
+    <p id="done-sub" class="done-sub"></p>
+  </div>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const POLL_MS = 200;
+  const WHITE_MS = 200;
+  const CONTENT_MS = 300;
+  const LOG_FLUSH_MS = 1000;
+  const MAX_LOG_QUEUE = 200;
+
+  const canvas = document.getElementById('canvas');
+  const g = canvas.getContext('2d');
+  const connBanner = document.getElementById('conn-banner');
+
+  const screens = {
+    connecting: document.getElementById('screen-connecting'),
+    ready: document.getElementById('screen-ready'),
+    countdown: document.getElementById('screen-countdown'),
+    free: document.getElementById('screen-free'),
+    none: document.getElementById('screen-none'),
+    review: document.getElementById('screen-review'),
+    done: document.getElementById('screen-done'),
+  };
+
+  const els = {
+    readyStep: document.getElementById('ready-step'),
+    readyMeta: document.getElementById('ready-meta'),
+    readyInstruction: document.getElementById('ready-instruction'),
+    btnReadyPrimary: document.getElementById('btn-ready-primary'),
+    btnReadyEnd: document.getElementById('btn-ready-end'),
+    countdownNum: document.getElementById('countdown-num'),
+    reviewStep: document.getElementById('review-step'),
+    reviewMeta: document.getElementById('review-meta'),
+    reviewCard: document.getElementById('review-card'),
+    reviewStatus: document.getElementById('review-status'),
+    btnReviewNext: document.getElementById('btn-review-next'),
+    btnReviewRepeat: document.getElementById('btn-review-repeat'),
+    btnReviewEnd: document.getElementById('btn-review-end'),
+    doneSub: document.getElementById('done-sub'),
+  };
+
+  // ---- Canvas sizing and content generators (reused from frame/flash/index.html)
+
+  let W = 0, H = 0;
+  let activeRecKey = null;
+  let activeRecMode = null;
+
+  function resizeCanvas() {
+    const d = window.devicePixelRatio || 1;
+    W = canvas.width = Math.round(window.innerWidth * d);
+    H = canvas.height = Math.round(window.innerHeight * d);
+    if (activeRecMode === 'white') {
+      drawWhite();
+    }
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  const R = (a, b) => a + Math.random() * (b - a);
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const hsl = (h, s, l) => `hsl(${h},${s}%,${l}%)`;
+
+  function rrect(x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+    g.fill();
+  }
+  function flat(l) {
+    g.fillStyle = hsl(0, 0, l);
+    g.fillRect(0, 0, W, H);
+  }
+  function wallpaper(dark) {
+    const gr = g.createLinearGradient(0, 0, R(0, W), H);
+    const h = R(0, 360);
+    gr.addColorStop(0, hsl(h, R(20, 80), dark ? R(3, 25) : R(40, 80)));
+    gr.addColorStop(1, hsl(h + R(-90, 90), R(20, 80), dark ? R(3, 25) : R(40, 80)));
+    g.fillStyle = gr;
+    g.fillRect(0, 0, W, H);
+  }
+  function homescreen() {
+    wallpaper(Math.random() < 0.7);
+    const cols = 4, s = W / 5.2, gap = (W - cols * s) / (cols + 1);
+    const rows = Math.floor(R(3, 7));
+    for (let r = 0; r < rows; r++)
+      for (let k = 0; k < cols; k++) {
+        if (Math.random() < 0.15) continue;
+        g.fillStyle = hsl(R(0, 360), R(30, 90), R(15, 70));
+        rrect(gap + k * (s + gap), H * 0.08 + r * (s * 1.35), s, s, s * 0.22);
+      }
+    g.fillStyle = 'rgba(255,255,255,0.18)';
+    rrect(gap * 0.5, H - s * 1.5, W - gap, s * 1.3, s * 0.35);
+    for (let k = 0; k < cols; k++) {
+      g.fillStyle = hsl(R(0, 360), R(30, 90), R(25, 70));
+      rrect(gap + k * (s + gap), H - s * 1.35, s, s, s * 0.22);
+    }
+  }
+  function homescreenDark() {
+    wallpaper(true);
+    const cols = 4, s = W / 5.2, gap = (W - cols * s) / (cols + 1);
+    const rows = Math.floor(R(3, 7));
+    for (let r = 0; r < rows; r++)
+      for (let k = 0; k < cols; k++) {
+        if (Math.random() < 0.15) continue;
+        g.fillStyle = hsl(R(0, 360), R(15, 55), R(10, 32));
+        rrect(gap + k * (s + gap), H * 0.08 + r * (s * 1.35), s, s, s * 0.22);
+      }
+    g.fillStyle = 'rgba(255,255,255,0.08)';
+    rrect(gap * 0.5, H - s * 1.5, W - gap, s * 1.3, s * 0.35);
+    for (let k = 0; k < cols; k++) {
+      g.fillStyle = hsl(R(0, 360), R(15, 55), R(12, 34));
+      rrect(gap + k * (s + gap), H - s * 1.35, s, s, s * 0.22);
+    }
+  }
+  function text(dark) {
+    flat(dark ? R(0, 12) : R(88, 100));
+    const lh = R(H / 60, H / 25);
+    for (let y = lh * 2; y < H - lh; y += lh * R(1.3, 2.2)) {
+      g.fillStyle = hsl(R(200, 230), R(0, 20), dark ? R(55, 95) : R(5, 45));
+      g.fillRect(W * 0.06, y, W * R(0.3, 0.88), lh * 0.55);
+    }
+  }
+  function photo() {
+    wallpaper(Math.random() < 0.5);
+    for (let i = 0; i < 12; i++) {
+      const x = R(0, W), y = R(0, H), r = R(W / 10, W / 1.5);
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, hsl(R(0, 360), R(20, 90), R(5, 85)));
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, W, H);
+    }
+  }
+  function widgets() {
+    wallpaper(true);
+    const m = W * 0.06, w = (W - 3 * m) / 2;
+    for (let y = H * 0.07; y < H * 0.85; y += w + m)
+      for (let k = 0; k < 2; k++) {
+        g.fillStyle = Math.random() < 0.5 ? 'rgba(30,30,30,0.85)' : hsl(R(0, 360), R(10, 60), R(10, 60));
+        rrect(m + k * (w + m), y, w, w * (Math.random() < 0.3 ? 0.5 : 1), w * 0.12);
+      }
+  }
+  function widgetsDark() {
+    wallpaper(true);
+    const m = W * 0.06, w = (W - 3 * m) / 2;
+    for (let y = H * 0.07; y < H * 0.85; y += w + m)
+      for (let k = 0; k < 2; k++) {
+        g.fillStyle = Math.random() < 0.5 ? 'rgba(20,20,20,0.9)' : hsl(R(0, 360), R(10, 40), R(8, 26));
+        rrect(m + k * (w + m), y, w, w * (Math.random() < 0.3 ? 0.5 : 1), w * 0.12);
+      }
+  }
+  function drawWhite() {
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, W, H);
+  }
+
+  const CONTENT_FLASH = [
+    ['flat-0', () => flat(0)],
+    ['flat-dark', () => flat(R(5, 20))],
+    ['flat-mid', () => flat(R(25, 60))],
+    ['homescreen', homescreen],
+    ['homescreen', homescreen],
+    ['text-dark', () => text(true)],
+    ['text-light', () => text(false)],
+    ['photo', photo],
+    ['widgets', widgets],
+  ];
+
+  const CONTENT_FLASH_DARK = [
+    ['flat-0', () => flat(0)],
+    ['flat-dark', () => flat(R(4, 18))],
+    ['flat-dark-grey', () => flat(R(12, 26))],
+    ['homescreen-dark', homescreenDark],
+    ['homescreen-dark', homescreenDark],
+    ['text-dark', () => text(true)],
+    ['text-dark', () => text(true)],
+    ['widgets-dark', widgetsDark],
+  ];
+
+  // ---- Phone content log batching (at most once per second)
+
+  let logQueue = [];
+  let logFlushInFlight = false;
+
+  function queueLog(mode, content) {
+    logQueue.push({
+      t: performance.timeOrigin + performance.now(),
+      mode,
+      content,
+    });
+    if (logQueue.length > MAX_LOG_QUEUE) {
+      logQueue = logQueue.slice(-MAX_LOG_QUEUE);
+    }
+  }
+
+  function flushLog(useBeacon = false) {
+    if (!logQueue.length) return;
+    if (useBeacon && navigator.sendBeacon) {
+      const batch = logQueue.splice(0, logQueue.length);
+      const blob = new Blob([JSON.stringify({ events: batch })], { type: 'application/json' });
+      navigator.sendBeacon('/phone-log', blob);
+      return;
+    }
+    if (logFlushInFlight) return;
+    const batch = logQueue.splice(0, logQueue.length);
+    logFlushInFlight = true;
+    fetch('/phone-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ events: batch }),
+      keepalive: true,
+    })
+      .catch(() => {
+        // Re-queue dropped events up to the cap so a brief blip doesn't lose them.
+        logQueue = batch.concat(logQueue).slice(-MAX_LOG_QUEUE);
+      })
+      .finally(() => {
+        logFlushInFlight = false;
+      });
+  }
+
+  setInterval(() => flushLog(false), LOG_FLUSH_MS);
+  window.addEventListener('pagehide', () => flushLog(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushLog(true);
+  });
+
+  // ---- Recording renderer lifecycle
+
+  let flashTimer = null;
+  let flashRaf = null;
+  let flashWhite = true;
+
+  function stopRecordingDisplay() {
+    if (flashTimer !== null) {
+      clearTimeout(flashTimer);
+      flashTimer = null;
+    }
+    if (flashRaf !== null) {
+      cancelAnimationFrame(flashRaf);
+      flashRaf = null;
+    }
+    if (activeRecKey !== null) {
+      activeRecKey = null;
+      activeRecMode = null;
+      canvas.style.display = 'none';
+      document.documentElement.style.background = '';
+      document.body.style.background = '';
+      flushLog(false);
+    }
+  }
+
+  function startFlashCycle(mode, generators) {
+    flashWhite = true;
+    const tick = () => {
+      if (activeRecMode !== mode) return;
+      if (flashWhite) {
+        document.documentElement.style.background = '#fff';
+        document.body.style.background = '#fff';
+        drawWhite();
+        queueLog(mode, 'white');
+      } else {
+        document.documentElement.style.background = '#000';
+        document.body.style.background = '#000';
+        const [label, fn] = pick(generators);
+        fn();
+        queueLog(mode, label);
+      }
+      const waitMs = flashWhite ? WHITE_MS : CONTENT_MS;
+      flashTimer = setTimeout(() => {
+        flashTimer = null;
+        flashWhite = !flashWhite;
+        flashRaf = requestAnimationFrame(() => {
+          flashRaf = null;
+          tick();
+        });
+      }, waitMs);
+    };
+    tick();
+  }
+
+  function enterRecordingDisplay(recKey, mode) {
+    if (activeRecKey === recKey) return;
+    stopRecordingDisplay();
+    activeRecKey = recKey;
+    activeRecMode = mode;
+
+    if (mode === 'white') {
+      showScreen(null);
+      canvas.style.display = 'block';
+      resizeCanvas();
+      document.documentElement.style.background = '#fff';
+      document.body.style.background = '#fff';
+      drawWhite();
+      queueLog('white', 'white');
+    } else if (mode === 'flash') {
+      showScreen(null);
+      canvas.style.display = 'block';
+      resizeCanvas();
+      startFlashCycle('flash', CONTENT_FLASH);
+    } else if (mode === 'flash-dark') {
+      showScreen(null);
+      canvas.style.display = 'block';
+      resizeCanvas();
+      startFlashCycle('flash-dark', CONTENT_FLASH_DARK);
+    } else if (mode === 'free') {
+      canvas.style.display = 'none';
+      document.documentElement.style.background = '#000';
+      document.body.style.background = '#000';
+      showScreen('free');
+      queueLog('free', 'free');
+    } else {
+      // 'none' (and fallback for any unknown mode)
+      canvas.style.display = 'none';
+      document.documentElement.style.background = '#000';
+      document.body.style.background = '#000';
+      showScreen('none');
+      queueLog('none', 'none');
+    }
+  }
+
+  // ---- Screen switching & state rendering
+
+  let currentScreen = 'connecting';
+  function showScreen(name) {
+    if (currentScreen === name) return;
+    for (const [k, el] of Object.entries(screens)) {
+      el.classList.toggle('active', k === name);
+    }
+    currentScreen = name;
+  }
+
+  let latestState = null;
+  let actionBusy = false;
+
+  function setButtonsDisabled(disabled) {
+    els.btnReadyPrimary.disabled = disabled;
+    els.btnReadyEnd.disabled = disabled;
+    els.btnReviewNext.disabled = disabled;
+    els.btnReviewRepeat.disabled = disabled;
+    els.btnReviewEnd.disabled = disabled;
+  }
+
+  function stepLabel(state) {
+    const idx = typeof state.step_index === 'number' ? state.step_index + 1 : 1;
+    const total = typeof state.steps_total === 'number' ? state.steps_total : 1;
+    return `Krok ${idx} / ${total}`;
+  }
+
+  function renderState(state) {
+    latestState = state;
+    const phase = state.phase;
+    const step = state.step || null;
+
+    if (phase !== 'recording') {
+      stopRecordingDisplay();
+    }
+
+    if (phase === 'ready') {
+      showScreen('ready');
+      els.readyStep.textContent = stepLabel(state);
+      const isRecord = !step || step.record !== false;
+      els.readyMeta.textContent = isRecord && step && step.seconds ? `${Math.round(step.seconds)} s` : '';
+      els.readyInstruction.textContent = (step && step.instruction) || '';
+      els.btnReadyPrimary.textContent = isRecord ? 'Start' : 'Další';
+    } else if (phase === 'countdown') {
+      showScreen('countdown');
+      const sec = typeof state.countdown === 'number' ? Math.max(1, Math.ceil(state.countdown)) : '';
+      els.countdownNum.textContent = String(sec);
+    } else if (phase === 'recording') {
+      const mode = (step && step.phone) || 'none';
+      const recKey = `${state.step_index}:${step ? step.id : ''}:${mode}`;
+      enterRecordingDisplay(recKey, mode);
+    } else if (phase === 'review') {
+      showScreen('review');
+      els.reviewStep.textContent = stepLabel(state);
+      els.reviewMeta.textContent = (step && step.id) || '';
+      const rev = state.review || {};
+      const ok = Boolean(rev.ok);
+      els.reviewCard.classList.toggle('ok', ok);
+      els.reviewCard.classList.toggle('fail', !ok);
+      if (ok) {
+        if (typeof rev.sets === 'number') {
+          els.reviewStatus.textContent = `Hotovo: ${rev.sets} snímků`;
+        } else {
+          els.reviewStatus.textContent = rev.message ? `Hotovo: ${rev.message}` : 'Hotovo';
+        }
+      } else {
+        els.reviewStatus.textContent = rev.message || 'Nahrávání selhalo';
+      }
+    } else if (phase === 'done') {
+      showScreen('done');
+      els.doneSub.textContent = state.scenario || '';
+    }
+  }
+
+  // ---- Actions (POST /action)
+
+  async function sendAction(action) {
+    if (actionBusy) return;
+    actionBusy = true;
+    setButtonsDisabled(true);
+    try {
+      const res = await fetch('/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        const nextState = await res.json();
+        connBanner.style.display = 'none';
+        renderState(nextState);
+      }
+      // 409 Conflict means the phase already moved on; the next /state poll will sync.
+    } catch (_) {
+      connBanner.style.display = 'block';
+    } finally {
+      actionBusy = false;
+      setButtonsDisabled(false);
+    }
+  }
+
+  els.btnReadyPrimary.addEventListener('click', () => {
+    const step = latestState && latestState.step;
+    const isRecord = !step || step.record !== false;
+    sendAction(isRecord ? 'start' : 'next');
+  });
+  els.btnReadyEnd.addEventListener('click', () => sendAction('end'));
+  els.btnReviewNext.addEventListener('click', () => sendAction('next'));
+  els.btnReviewRepeat.addEventListener('click', () => sendAction('repeat'));
+  els.btnReviewEnd.addEventListener('click', () => sendAction('end'));
+
+  // ---- Screen wake lock (best-effort; keeps the iPhone awake during a session)
+
+  async function requestWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    try {
+      await navigator.wakeLock.request('screen');
+    } catch (_) {
+      // Optional enhancement; ignore permission or unsupported errors.
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') requestWakeLock();
+  });
+  window.addEventListener('pointerdown', requestWakeLock, { once: true });
+
+  // ---- /state polling (200 ms)
+
+  async function pollLoop() {
+    try {
+      const res = await fetch('/state', { cache: 'no-store' });
+      if (res.ok) {
+        const state = await res.json();
+        connBanner.style.display = 'none';
+        renderState(state);
+      } else {
+        connBanner.style.display = 'block';
+      }
+    } catch (_) {
+      connBanner.style.display = 'block';
+    }
+    setTimeout(pollLoop, POLL_MS);
+  }
+
+  resizeCanvas();
+  pollLoop();
+})();
+</script>
+</body>
+</html>
