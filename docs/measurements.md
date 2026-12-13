@@ -210,3 +210,22 @@ lost in `~/frame-iphone-live/lost-t7`). The wearer: in the hand it doesn't work 
   on the desk, picked up, put down, picked up.
 - **The cameras deliver nothing while the headset is not worn** (ft-camd: 0.0 fps from
   18:03, back to 30 fps when worn).
+
+## Live test 3 (2026-12-13 night, headset worn, test card, the screen network alone)
+
+`fip.live --net models/screen.onnx --no-lit` (network v4, docs/network.md), on the couch
+(not the desk the network's data came from); logs `t9-net.*`, lost images `lost-t9`. The
+wearer: "much better".
+
+- Over the 29 five-second windows with frames (the headset worn): 3178 sets, 49% posed
+  (46% stereo, 3% one camera); in the windows where the phone was held in view, mostly
+  85-100%. Step 38 ms (median of the windows' medians), 42 ms median on posed sets.
+  Capture to logged result: 76 ms median, 103 ms p90 (live test 1: 42 ms; this run's
+  `--time-shift -14` alone adds 14 ms to it; the rest is not broken down).
+- For comparison only, live test 2 (lit-quad detector, the phone mostly on the desk,
+  `t7`): 8% posed. Not the same activity, so not an A/B.
+- Of the 126 sets saved while lost, 95 had no network candidate in either camera. Several
+  show a saturated white screen held about 0.4 m away (the lit-quad detector finds it in
+  both cameras there, stereo scale 0.91 in one of the four checked): the network, trained
+  at the desk only, misses that look in a new room. 8 had candidates in both cameras but
+  no stereo pose.
