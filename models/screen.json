@@ -1,0 +1,21 @@
+{
+  "model": "screen.onnx",
+  "version": "v4",
+  "note": "Written after the fact from docs/network.md and ~/fip-nn/{data1,data2} manifests (--val-tail 20261213-161537-inhand-desk:300 20261213-212306-flash:1100).",
+  "trained_on": [
+    {"take": "20261212-171516-01-nophone"},
+    {"take": "20261212-172651-01-light-auto-near"},
+    {"take": "20261212-172720-02-light-auto-far"},
+    {"take": "20261212-172750-03-light-max-near"},
+    {"take": "20261212-172819-04-light-max-far"},
+    {"take": "20261212-172848-05-use-thumb"},
+    {"take": "20261212-172923-06-landscape"},
+    {"take": "20261212-172952-07-away"},
+    {"take": "20261212-174455-still-headstill"},
+    {"take": "20261212-174531-still-headmove"},
+    {"take": "20261213-161537-inhand-desk", "to_set": 299},
+    {"take": "20261213-181118-inhand-content"},
+    {"take": "20261213-181222-desk-pickup"},
+    {"take": "20261213-212306-flash", "to_set": 1099}
+  ]
+}
