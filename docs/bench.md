@@ -38,3 +38,18 @@ detector, all of it corner error over 4 mm (the network's median 2.8 mm against 
 the flash take's tail loses half its ticks with the lit-quad detector (shown 66%), none
 with the network. The network keeps the overlay up and halves the latency; its misses
 are precision, measured against the lit-quad detector's own corners (the bias above).
+
+### First tuning (same night, network alone, hold 0.8 s)
+
+| change | score |
+|---|---|
+| none (lead 0, beta 10) | 25.30 |
+| lead 20 / 40 / 60 ms | 25.40 / 26.36 / 26.36 |
+| filter beta 3 / 30 | 26.31 / 24.70 |
+
+All within about one point, and the runs' own step times differed by 6 ms median between
+them (measured timing), so these differences are about the size of the noise: run
+repeats, or `--step-ms` for a deterministic comparison, before trusting a point. More
+prediction does not help. What the misses are made of: corner error over 4 mm on shown
+ticks; the lever is the detection's corners (and the truth's bias towards the lit-quad
+detector's corners), not the filter.
