@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-LEVELS = (100, 140, 180, 220)
+LEVELS = (100, 140, 180, 220, 245)   # 245: a saturated screen in a bright (IR-lit, near) hand
 MIN_AREA = 250            # px: about a 160 mm phone at 1.5 m in the side cameras
 MAX_AREA = 120_000
 MIN_SOLIDITY = 0.80        # a thumb across the outline notches it (docs/detection.md)

@@ -109,3 +109,17 @@ def test_a_shapeless_bright_blob_is_still_refused():
     img = np.full((400, 500), 50, np.uint8)
     cv2.fillPoly(img, [np.array([[100, 100], [300, 100], [300, 140], [160, 140], [160, 300], [100, 300]])], 250)
     assert find_candidates(img) == []                     # an L: solidity about 0.55
+
+
+def test_saturated_screen_held_in_a_bright_hand():
+    # close to the cameras the IR-lit hand around the phone is nearly as bright as the screen
+    # (about 200-235 against 255 in the 2026-12-13 in-hand take): only a level above the hand
+    # separates the screen from it
+    img = np.full((400, 500), 60, np.uint8)
+    cv2.ellipse(img, (205, 230), (95, 60), 23, 0, 360, 235, -1)          # the hand, under one end
+    truth = rounded_rect(img, (250, 200), (150, 70), 23, 8, 255)
+    img = cv2.GaussianBlur(img, (0, 0), 1.0)
+    cs = [c for c in find_candidates(img) if np.linalg.norm(c.centre - truth.mean(axis=0)) < 20]
+    assert cs
+    d = np.linalg.norm(cs[0].corners[:, None] - truth[None], axis=2).min(axis=1)
+    assert d.max() < 2.0, d

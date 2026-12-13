@@ -281,3 +281,20 @@ it in the live test.
 An earlier version of these crops used a homography from the four corners; in the side
 cameras that bends the inside by about a millimetre (the island measured 1.1 mm off in
 a rendered test), so `rectify` now projects every crop pixel through the fisheye model.
+
+### First live test: the phone in a hand (2026-12-13)
+
+The live test (docs/measurements.md, "Live test 1") lost the phone in the hand. Two fixes,
+measured on the in-hand recording `20261213-161537-inhand-desk` (601 sets) and on the
+earlier cuts:
+
+- The periodic whole-image search now adds its candidates to the window's instead of
+  replacing them (every tenth set was lost before): stereo 73% -> 82%, none 19% -> 10%.
+- A fifth threshold level, 245: a saturated screen separates from an IR-lit hand that is
+  nearly as bright. In-hand: stereo 82% -> 96%, mono 8% -> 4%, none 10% -> 0%, no jumps.
+  Earlier cuts: landscape 36% -> 49%, use-thumb 83% -> 86%, light-auto-far 91% -> 94%,
+  the rest unchanged; still no pose in the takes without a lit screen.
+
+Still open from the live test: acquiring a phone that lies on the desk (the island isn't
+seen there), the card wandering 1-2 cm with head turns (docs/measurements.md), and dark
+screen content.
