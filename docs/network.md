@@ -17,7 +17,7 @@ second and corners to about a pixel.
 
 | step | where | what |
 |---|---|---|
-| recording | Frame | `frame/record.sh`; for training takes the phone shows `frame/flash/` (served by `frame/flash.sh`): full white for 200 ms, then 300 ms of random content (black, greys, a home-screen-like grid, text, photo-like blobs, widgets) |
+| recording | Frame | `frame/record.sh`, or guided multi-step sessions with `frame/collect.sh` ([docs/collect.md](collect.md)); for training takes the phone shows `frame/flash/` (or the collect phone page): full white for 200 ms, then 300 ms of random content (black, greys, a home-screen-like grid, text, photo-like blobs, widgets) |
 | labels | Frame | `tools/nn_labels.py`: the tracker's sure stereo poses ("anchors": rms under 2 mrad, the screen's size, a lit screen in both cameras) and, between anchors at most 0.35 s apart, the pose interpolated in the world frame (cubic position, geodesic rotation; gaps with a sudden movement skipped). The outline is projected into each side camera with that set's head pose. `tools/nn_check.py` draws them for checking. |
 | export | Frame | `tools/nn_export.py`: views with the whole outline in the image (positives) or wholly off it (negatives), plus every n-th set of takes without a phone (`--negatives`); full-size JPEG (quality 95, recompressed to 85 for the transfer off the headset) |
 | training | development machine | `tools/nn_train.py` (PyTorch, the `train` dependency group): a small U-Net (8/16/32/48/64 channels down to 1/32 with a dilated block, 272 k parameters), logits at half the input's size; 256 px crops at a random scale 0.22-1; a third of the positives get the screen darkened and painted over; validation on takes (or a take's later sets) held out. Exported to ONNX. |
