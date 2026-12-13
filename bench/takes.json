@@ -17,6 +17,16 @@
       "path": "/home/steamos/frame-iphone-rec/20261213-161537-inhand-desk",
       "role": "positive",
       "from_set": 300
+    },
+    {
+      "name": "20261213-232101-20261213-2314-base-free-apps",
+      "path": "/home/steamos/frame-iphone-rec/20261213-232101-20261213-2314-base-free-apps",
+      "role": "positive"
+    },
+    {
+      "name": "20261213-232218-20261213-2314-base-no-phone",
+      "path": "/home/steamos/frame-iphone-rec/20261213-232218-20261213-2314-base-no-phone",
+      "role": "negative"
     }
   ]
 }
