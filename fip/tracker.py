@@ -178,6 +178,11 @@ class PhoneTracker:
                                                             for o in cands[k])]
             if self.net is not None:
                 found = self.net.candidates(f.image, self.masks[k], roi=roi)
+                if roi is not None and (full or not found):
+                    # the whole image too, like the lit-quad search: a phone that left the
+                    # window (a fast hand, a drifting prediction) is found again at once
+                    found += [c for c in self.net.candidates(f.image, self.masks[k])
+                              if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size) for o in found)]
                 cands[k] += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
                                                      for o in cands[k])]
             if pred is None and getattr(self, 'hints', None):

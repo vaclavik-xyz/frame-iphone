@@ -297,3 +297,24 @@ def test_the_periodic_whole_image_search_keeps_the_window(monkeypatch):
     r = tr.step(frameset(cams, truth, head, 3 * 33_000_000))
     assert r.kind == 'stereo'
     assert np.linalg.norm(r.pose.t - truth.t) < 0.006
+
+
+def test_the_network_alone_searches_the_whole_image_when_its_window_is_empty():
+    # PhoneTracker(net=..., lit=False): a window search that finds nothing (the phone left
+    # it) must fall back to the whole image, as the lit-quad search does
+    cams = head_cams()
+    head = np.eye(4)
+    calls = []
+
+    class WindowBlind:
+        def candidates(self, img, mask=None, roi=None):
+            calls.append(roi)
+            return [] if roi is not None else find_candidates(img, mask)
+
+    tr = PhoneTracker({c.name: c for c in cams}, net=WindowBlind(), lit=False, full_every=1000)
+    R = rodrigues([0.1, -0.2, 0.0])
+    for i in range(2):
+        r = tr.step(frameset(cams, Pose(R, np.array([0.02, -0.1, -0.42 + 0.002 * i])), head, i * 33_000_000))
+        assert r.kind == 'stereo'
+    assert any(roi is not None for roi in calls)            # the second set had a window
+    assert np.linalg.norm(r.pose.t - np.array([0.02, -0.1, -0.418])) < 0.006
