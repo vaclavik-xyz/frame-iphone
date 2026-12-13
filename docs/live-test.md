@@ -1,4 +1,4 @@
-# First live test (pending)
+# Live test
 
 What only a person wearing the headset can check, in order. Each step's instruction goes
 to them in the chat right before it starts (notifications don't reach the headset,
@@ -21,6 +21,14 @@ docs/recording.md).
    capture time and the head pose are out of step (camera delay, or ft-camd frames older
    than their stamps).
 
-`--log` writes `t_ns,kind,x,y,z,island,step_ms` per tracker result (world frame, m).
+`--log` writes `t_ns,kind,x,y,z,island,step_ms,head_yaw,head_pitch,age_ms` per tracker
+result (world frame, m; head angles in degrees at capture; age = capture to logged), one
+line at a time.
+
+First run 2026-12-13 (step 1 only, docs/measurements.md "Live test 1").
+`--head-log FILE` records every head pose for `tools/time_shift.py`; `--time-shift MS`
+moves the cameras' stamps; `--dump-lost DIR` keeps camera images from while the phone is
+lost.
+
 Low load only: no recording runs during the live test (two compositor crashes came with
 83 MB/s recordings, docs/measurements.md).

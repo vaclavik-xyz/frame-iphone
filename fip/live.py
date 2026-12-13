@@ -21,6 +21,8 @@ usage (on the Frame, project venv): python -m fip.live [--lead 0.03] [--hold 0.4
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 import threading
 import time
@@ -94,7 +96,9 @@ class Live:
         if not a.no_mirror:
             from .airplay import AirPlayFrames
             self.mirror = AirPlayFrames(port=a.port)
-        self.logf = open(a.log, 'a') if a.log else None
+        self.logf = open(a.log, 'a', buffering=1) if a.log else None   # line-buffered: readable live
+        self.headf = open(a.head_log, 'a', buffering=1) if a.head_log else None
+        self.dumped_ns, self.dumped = 0, []
         threading.Thread(target=self._heads, daemon=True).start()
         threading.Thread(target=self._track, daemon=True).start()
 
@@ -108,13 +112,17 @@ class Live:
             t = now_ns()
             self.sys.getDeviceToAbsoluteTrackingPose(openvr.TrackingUniverseStanding, 0, poses)
             if poses[0].bPoseIsValid:
-                self.heads.add(t, from34(poses[0].mDeviceToAbsoluteTracking))
+                M = from34(poses[0].mDeviceToAbsoluteTracking)
+                self.heads.add(t, M)
+                if self.headf:                   # poselog's format (PoseHistory.from_jsonl)
+                    self.headf.write(json.dumps({'t': t, 'hmd': {'m': [round(float(v), 6) for v in M[:3].ravel()],
+                                                                 'ok': True}}) + '\n')
             time.sleep(max(0.0, period - (now_ns() - t) / 1e9))
 
     def _track(self):
         while not self.stop:
             try:
-                src = FtCamdSource(cams=factory_calib.load(), poses=self.heads)
+                src = FtCamdSource(cams=factory_calib.load(), poses=self.heads, time_shift_ms=self.a.time_shift)
             except (OSError, RuntimeError) as e:
                 print('camera source not ready (%s); retrying' % e, file=sys.stderr)
                 time.sleep(2.0)
@@ -147,10 +155,41 @@ class Live:
                         self.follow.sighting(r.t_ns, r.world[:3, 3], [(i, w) for i, _, w in palms])
                     elif palms:
                         self.follow.hands(r.t_ns, [(i, w) for i, _, w in palms])
+                if self.a.dump_lost and r.world is None:
+                    self._dump(fs)
                 if self.logf and r.world is not None:
                     p = r.world[:3, 3]
-                    self.logf.write('%d,%s,%.5f,%.5f,%.5f,%.1f,%.2f\n' % (r.t_ns, r.kind, *p, r.island, ms))
+                    # head yaw/pitch at capture (OpenVR looks along -z) and the result's age
+                    # when logged, to tell a wandering screen caused by head turns from noise
+                    fwd = -fs.bright()[0].head_pose[:3, 2]
+                    yaw = np.degrees(np.arctan2(fwd[0], -fwd[2]))
+                    pitch = np.degrees(np.arcsin(np.clip(fwd[1], -1, 1)))
+                    age = (now_ns() - r.t_ns) / 1e6
+                    self.logf.write('%d,%s,%.5f,%.5f,%.5f,%.1f,%.2f,%.2f,%.2f,%.1f\n'
+                                    % (r.t_ns, r.kind, *p, r.island, ms, yaw, pitch, age))
             print('camera ring went stale; reopening', file=sys.stderr)
+
+    def _dump(self, fs):
+        """--dump-lost: the side cameras' images about twice a second while nothing is tracked,
+        keeping the newest 120 sets, to see afterwards why the phone wasn't found."""
+        if fs.t_ns - self.dumped_ns < 0.5e9:
+            return
+        import cv2
+        os.makedirs(self.a.dump_lost, exist_ok=True)
+        names = []
+        for k in ('slam_left', 'slam_right'):
+            f = fs.frames.get(k)
+            if f is not None:
+                names.append(os.path.join(self.a.dump_lost, '%d_%s.png' % (fs.t_ns, k)))
+                cv2.imwrite(names[-1], f.image)
+        self.dumped.append(names)
+        while len(self.dumped) > 120:
+            for n in self.dumped.pop(0):
+                try:
+                    os.unlink(n)
+                except OSError:
+                    pass
+        self.dumped_ns = fs.t_ns
 
     def _palms(self, fs):
         """[(hand id, palm in this set's head frame, palm in the world)] from ft-hands, if it
@@ -250,6 +289,10 @@ def main():
     ap.add_argument('--hand-hold', type=float, default=1.5,
                     help='after losing the phone, keep it with the hand that held it this long (s)')
     ap.add_argument('--log')
+    ap.add_argument('--dump-lost', help='save camera images here about once a second while the phone is lost')
+    ap.add_argument('--head-log', help='every head pose (250 Hz) as poses.jsonl, to refit --time-shift offline')
+    ap.add_argument('--time-shift', type=float, default=0.0,
+                    help="added to the cameras' capture times before the head pose is looked up (ms)")
     a = ap.parse_args()
     app = Live(a)
     try:

@@ -151,3 +151,40 @@ Each entry: what was measured, when, how. Anything not measured is marked **unve
   idling, no phone) ran tracker steps at 14.8 ms median, 29.7 ms p90 (was 63 / 78).
 - **Not tried yet:** the overlay with the phone in hand, its placement, its lag
   (docs/live-test.md).
+
+## Live test 1 (2026-12-13 afternoon, headset worn, test card)
+
+Run as in docs/live-test.md step 1; logs in `~/frame-iphone-live/` on the Frame (`t1`-`t6`,
+`--log` and, from `t3`, `--head-log`). Lamp-lit desk, evening.
+
+- **Placement:** the card sat on the screen with the yellow band at the Dynamic Island
+  (the wearer's report). Re-projected into both side cameras, the fitted outline lay on the
+  lit screen's edges (phone on the desk, 0.53 m).
+- **What the detector needs:** a lit screen. A dark home screen or Control Centre (dark,
+  a few light tiles) gave no candidate of the phone in one camera and a small one in the
+  other; a white note at full brightness was found at once.
+- **A phone lying on the desk is not acquired:** at about 0.5 m, seen at a grazing angle,
+  stereo pairs it (scale 0.91, rms 1 mrad) but the island test sees nothing (score 0 in
+  150 sets), and acquiring needs the island. Once acquired in the hand it was held on the
+  desk (stereo in 100% of sets).
+- **The card wanders when the head turns.** With the phone still on the desk its world
+  position moved with the head's angular speed (correlation 0.96 against yaw rate), up to
+  17 mm at about 90 deg/s; with the head still, 0.3-0.6 mm (p90 per 5 s). Refitted from the
+  head log (`tools/time_shift.py`, 250 Hz head poses), moving each frame's head pose by
+  -14 ms lowered it only a little (three turning stretches: best -20 to -14 ms; p90 16.4
+  -> 14.0, 9.8 -> 9.6, 5.1 -> 4.8 mm). After each head movement the still phone also
+  settled 0.5-1 cm elsewhere, depending on where the head pointed. **Unverified:** a
+  calibration (extrinsics or lens model) error; to be measured. The wearer: with -14 ms and
+  no prediction (`--lead 0`) it still wanders a little.
+- **Latency:** capture to logged result 42 ms median, 81 ms p90 (`t2`, steps 30 ms median).
+- **In the hand it was lost** (and, from the desk, not found again). Images saved while
+  lost (`--dump-lost`, `~/frame-iphone-live/lost-t6`) and a 40 s recording of the same
+  (`~/frame-iphone-rec/20261213-161537-inhand-desk`, 20 sets/s) show why: held low over
+  the lamp-lit desk, the IR-lit hand around the phone is nearly as bright as the screen
+  (about 200-235 against a saturated 255), so at levels up to 220 the screen merges with
+  the hand and the desk and the fitted quad is wrong (stereo rms 38-81 mrad, rejected).
+  Also every tenth set was lost: the periodic whole-image search replaced the window
+  search and at half size missed the phone. docs/detection.md has the fixes.
+- **CPU:** with Frametop's desktop stopped, its plasmashell stayed behind at 100% of a core;
+  the tracker's whole-image search (while lost) took about 1.5 cores and 100-150 ms a step.
+  Frame temperatures read 73-93 degC.

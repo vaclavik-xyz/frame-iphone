@@ -86,13 +86,16 @@ class _RingCam:
 class FtCamdSource:
     def __init__(self, cams: Optional[dict[str, Camera]] = None, poses: Optional[PoseHistory] = None,
                  path: Optional[str] = None, nodes: Optional[dict[int, str]] = None,
-                 pair_ms: float = 5.0, poll_s: float = 0.002):
+                 pair_ms: float = 5.0, poll_s: float = 0.002, time_shift_ms: float = 0.0):
+        """time_shift_ms: added to every frame's capture time (so also to the moment its head
+        pose is looked up at); for a camera whose stamps are off from the head poses' clock."""
         self._cams = cams if cams is not None else factory_calib.load()
         self.poses = poses
         self.path = path or ring_path()
         self.nodes = nodes or nodes_from_xrservice_log() or DEFAULT_NODES
         self.pair_ns = int(pair_ms * 1e6)
         self.poll_s = poll_s
+        self.shift_ns = int(time_shift_ms * 1e6)
         self._open()
 
     def _open(self):
@@ -139,7 +142,7 @@ class FtCamdSource:
         if r is None:
             return None
         (_, n, cap, dq, pub, vseq, mean), img = r
-        t = cap - raw_minus_mono
+        t = cap - raw_minus_mono + self.shift_ns
         pose = self.poses.at(t) if self.poses else None
         return CameraFrame(cid, img, t, cam, pose, rc.dark,
                            dict(frame=n, capture_raw_ns=cap, dqbuf_ns=dq, publish_ns=pub, v4l2_seq=vseq))
