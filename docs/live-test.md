@@ -30,5 +30,13 @@ First run 2026-12-13 (step 1 only, docs/measurements.md "Live test 1").
 moves the cameras' stamps; `--dump-lost DIR` keeps camera images from while the phone is
 lost.
 
+`--pose-log FILE` writes every tracker result (including unposed sets, with capture time,
+ready time and 4x4 world pose) as JSON lines, and `--render-log FILE` writes every render
+tick (shown flag, filter-predicted pose and the overlay matrix sent to SteamVR), both
+line-buffered. `python tools/live_score.py POSES.jsonl RENDER.jsonl` scores those render
+ticks against non-causally interpolated truth from the session's own posed results (the
+same miss-rate and corner-error metrics as the offline benchmark; it sees latency,
+prediction and filter, not detection errors).
+
 Low load only: no recording runs during the live test (two compositor crashes came with
 83 MB/s recordings, docs/measurements.md).

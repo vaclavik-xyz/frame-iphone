@@ -71,6 +71,31 @@ def test_pattern(w=330, h=717) -> np.ndarray:
     return img
 
 
+def _mat4(M: np.ndarray | None) -> list[list[float]] | None:
+    return None if M is None else np.asarray(M, dtype=float).tolist()
+
+
+def pose_log_line(t_ns: int, t_done_ns: int, world: np.ndarray | None, kind: str, step_ms: float) -> str:
+    """One JSONL line for --pose-log: a tracker result and when it became ready."""
+    return json.dumps({
+        't_ns': int(t_ns),
+        't_done_ns': int(t_done_ns),
+        'world': _mat4(world),
+        'kind': str(kind),
+        'step_ms': float(step_ms),
+    })
+
+
+def render_log_line(t_ns: int, shown: bool, drawn: np.ndarray | None, overlay: np.ndarray | None) -> str:
+    """One JSONL line for --render-log: one main-loop tick's predicted and sent poses."""
+    return json.dumps({
+        't_ns': int(t_ns),
+        'shown': bool(shown),
+        'drawn': _mat4(drawn),
+        'overlay': _mat4(overlay),
+    })
+
+
 class Live:
     def __init__(self, a):
         import openvr
@@ -98,6 +123,8 @@ class Live:
             self.mirror = AirPlayFrames(port=a.port)
         self.logf = open(a.log, 'a', buffering=1) if a.log else None   # line-buffered: readable live
         self.headf = open(a.head_log, 'a', buffering=1) if a.head_log else None
+        self.posef = open(a.pose_log, 'a', buffering=1) if a.pose_log else None
+        self.renderf = open(a.render_log, 'a', buffering=1) if a.render_log else None
         self.dumped_ns, self.dumped = 0, []
         threading.Thread(target=self._heads, daemon=True).start()
         threading.Thread(target=self._track, daemon=True).start()
@@ -159,6 +186,8 @@ class Live:
                         self.follow.sighting(r.t_ns, r.world[:3, 3], [(i, w) for i, _, w in palms])
                     elif palms:
                         self.follow.hands(r.t_ns, [(i, w) for i, _, w in palms])
+                if self.posef:
+                    self.posef.write(pose_log_line(r.t_ns, now_ns(), r.world, r.kind, ms) + '\n')
                 if self.a.dump_lost and r.world is None:
                     self._dump(fs)
                 if self.logf and r.world is not None:
@@ -247,6 +276,7 @@ class Live:
                         M[:3, 3] = p
                         fresh = True
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
+            O = None
             if show:
                 O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
                 self.ov.setOverlayWidthInMeters(self.handle, overlay_width(landscape))
@@ -254,6 +284,8 @@ class Live:
             if show != shown:
                 (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
                 shown = show
+            if self.renderf:
+                self.renderf.write(render_log_line(t, show, M, O) + '\n')
             if time.monotonic() - last_status > 5.0:
                 last_status = time.monotonic()
                 with self.lock:
@@ -278,7 +310,7 @@ class Live:
             self.openvr.shutdown()
 
 
-def main():
+def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument('--lead', type=float, default=0.03, help='draw this far ahead of the last capture (s)')
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')
@@ -293,13 +325,19 @@ def main():
     ap.add_argument('--hand-hold', type=float, default=1.5,
                     help='after losing the phone, keep it with the hand that held it this long (s)')
     ap.add_argument('--log')
+    ap.add_argument('--pose-log', help='one JSON line per tracker result (for tools/live_score.py)')
+    ap.add_argument('--render-log', help='one JSON line per render tick (for tools/live_score.py)')
     ap.add_argument('--dump-lost', help='save camera images here about once a second while the phone is lost')
     ap.add_argument('--head-log', help='every head pose (250 Hz) as poses.jsonl, to refit --time-shift offline')
     ap.add_argument('--net', help='also the screen network (ONNX model), docs/network.md')
     ap.add_argument('--no-lit', action='store_true', help='with --net: the network alone, without the lit-quad detector')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    a = _arg_parser().parse_args()
     app = Live(a)
     try:
         app.run()
