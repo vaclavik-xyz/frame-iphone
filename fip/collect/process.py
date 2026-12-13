@@ -167,9 +167,9 @@ def run(
         )
 
         if role == 'bench':
-            bench_entries.append({'name': take_base, 'dir': take_path, 'role': 'positive'})
+            bench_entries.append({'name': take_base, 'path': take_path, 'role': 'positive'})
         elif role == 'negative':
-            bench_entries.append({'name': take_base, 'dir': take_path, 'role': 'negative'})
+            bench_entries.append({'name': take_base, 'path': take_path, 'role': 'negative'})
 
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
