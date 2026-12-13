@@ -80,10 +80,16 @@ class ScreenNet(nn.Module):
 def load_manifest(dirs):
     items = []
     for d in dirs:
-        with open(os.path.join(d, 'manifest.jsonl')) as f:
+        if os.path.isfile(d):
+            base, path = os.path.dirname(d), d
+        else:
+            base, path = d, os.path.join(d, 'manifest.jsonl')
+        with open(path) as f:
             for line in f:
+                if not line.strip():
+                    continue
                 it = json.loads(line)
-                it['path'] = os.path.join(d, it['file'])
+                it['path'] = os.path.join(base, it['file'])
                 items.append(it)
     return items
 
@@ -112,11 +118,51 @@ def darken(img, m, rng):
     return out.clip(0, 255).astype(np.uint8)
 
 
+def occlude_fingers(img, corners, rng):
+    """Paint 1-2 finger/thumb-like shapes crossing from outside the screen onto it.
+
+    The target mask stays the full screen quad, so the network learns to complete edges
+    and corners partially covered while typing or scrolling.
+    """
+    q = np.asarray(corners, dtype=np.float32)
+    center = q.mean(axis=0)
+    short_side = float(min(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[1])))
+    if short_side < 8:
+        return img
+    out = img.astype(np.float32)
+    for _ in range(int(rng.integers(1, 3))):
+        e = int(rng.integers(4))
+        t = float(rng.uniform(0.0, 1.0))
+        edge_pt = q[e] * (1.0 - t) + q[(e + 1) % 4] * t
+        inward = center - edge_pt
+        norm = float(np.linalg.norm(inward))
+        if norm < 1e-3:
+            continue
+        inward /= norm
+        # Start outside the screen edge and reach into the display
+        p0 = edge_pt - inward * float(rng.uniform(0.3, 1.0)) * short_side
+        p1 = edge_pt + inward * float(rng.uniform(0.15, 0.75)) * short_side
+        perp = np.array([-inward[1], inward[0]], dtype=np.float32)
+        p1 = p1 + perp * float(rng.uniform(-0.35, 0.35)) * short_side
+        radius = max(3, int(round(short_side * float(rng.uniform(0.08, 0.22)))))
+        mask = np.zeros(img.shape, np.float32)
+        cv2.line(mask, (int(round(p0[0])), int(round(p0[1]))),
+                 (int(round(p1[0])), int(round(p1[1]))), 1.0, thickness=radius * 2, lineType=cv2.LINE_AA)
+        mask = cv2.GaussianBlur(mask, (0, 0), float(rng.uniform(0.8, 2.5)))
+        tone = float(rng.uniform(70.0, 235.0))
+        noise = rng.normal(0.0, float(rng.uniform(2.0, 8.0)), img.shape).astype(np.float32)
+        finger = np.clip(tone + noise, 0.0, 255.0)
+        out = out * (1.0 - mask) + finger * mask
+    return out.clip(0, 255).astype(np.uint8)
+
+
 def sample(it, rng, train=True):
     img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     m = mask_of(img.shape, it['corners'])
     if train and it['corners'] is not None and rng.random() < 0.33:
         img = darken(img, m, rng)
+    if train and it['corners'] is not None and rng.random() < 0.35:
+        img = occlude_fingers(img, it['corners'], rng)
     s = rng.uniform(0.22, 1.0) if train else 0.5
     img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     m = cv2.resize(m, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
