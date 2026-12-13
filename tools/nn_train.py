@@ -75,6 +75,48 @@ class ScreenNet(nn.Module):
         return self.head(y)
 
 
+class MobileUNet(nn.Module):
+    """Pretrained MobileNetV3-Small encoder with a lightweight U-Net decoder (959 k params).
+
+    Drop-in compatible with ScreenNet: 1-channel grayscale input [-0.5, 0.5], half-resolution
+    logits output. Runs in ~7 ms per 256x288 frame on the Frame's CPU via OpenCV DNN.
+    """
+
+    def __init__(self, pretrained: bool = True):
+        super().__init__()
+        from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+        feats = mobilenet_v3_small(weights=weights).features
+        c0 = feats[0][0]
+        new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
+        with torch.no_grad():
+            new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
+        feats[0][0] = new_c0
+        self.s1 = feats[0:1]   # 1/2, 16 ch
+        self.s2 = feats[1:2]   # 1/4, 16 ch
+        self.s3 = feats[2:4]   # 1/8, 24 ch
+        self.s4 = feats[4:9]   # 1/16, 48 ch
+        self.s5 = feats[9:12]  # 1/32, 96 ch
+        self.u4 = cbr(96 + 48, 48)
+        self.u3 = cbr(48 + 24, 24)
+        self.u2 = cbr(24 + 16, 16)
+        self.u1 = cbr(16 + 16, 16)
+        self.head = nn.Conv2d(16, 1, 1)
+
+    def forward(self, x):
+        x1 = self.s1(x)
+        x2 = self.s2(x1)
+        x3 = self.s3(x2)
+        x4 = self.s4(x3)
+        x5 = self.s5(x4)
+        up = lambda t: F.interpolate(t, scale_factor=2.0, mode='nearest')  # noqa: E731
+        y = self.u4(torch.cat([up(x5), x4], 1))
+        y = self.u3(torch.cat([up(y), x3], 1))
+        y = self.u2(torch.cat([up(y), x2], 1))
+        y = self.u1(torch.cat([up(y), x1], 1))
+        return self.head(y)
+
+
 # ---- data
 
 def load_manifest(dirs):
@@ -156,12 +198,12 @@ def occlude_fingers(img, corners, rng):
     return out.clip(0, 255).astype(np.uint8)
 
 
-def sample(it, rng, train=True):
+def sample(it, rng, train=True, finger_occl: float = 0.0):
     img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     m = mask_of(img.shape, it['corners'])
     if train and it['corners'] is not None and rng.random() < 0.33:
         img = darken(img, m, rng)
-    if train and it['corners'] is not None and rng.random() < 0.35:
+    if train and it['corners'] is not None and finger_occl > 0 and rng.random() < finger_occl:
         img = occlude_fingers(img, it['corners'], rng)
     s = rng.uniform(0.22, 1.0) if train else 0.5
     img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -196,8 +238,8 @@ def sample(it, rng, train=True):
 
 
 class Data(torch.utils.data.Dataset):
-    def __init__(self, items, train, n=None):
-        self.items, self.train, self.n = items, train, n or len(items)
+    def __init__(self, items, train, n=None, finger_occl: float = 0.0):
+        self.items, self.train, self.n, self.finger_occl = items, train, n or len(items), finger_occl
 
     def __len__(self):
         return self.n
@@ -205,7 +247,7 @@ class Data(torch.utils.data.Dataset):
     def __getitem__(self, k):
         rng = np.random.default_rng(None if self.train else k)
         it = self.items[k % len(self.items)] if not self.train else self.items[rng.integers(len(self.items))]
-        x, t = sample(it, rng, self.train)
+        x, t = sample(it, rng, self.train, finger_occl=self.finger_occl)
         return torch.from_numpy(x), torch.from_numpy(t)
 
 
@@ -235,6 +277,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('data', nargs='+')
     ap.add_argument('--out', default='models/screen.onnx')
+    ap.add_argument('--arch', choices=('unet', 'mobilenetv3'), default='unet')
+    ap.add_argument('--lr', type=float, default=None, help='max OneCycleLR (default 2e-3 unet, 1e-3 mobilenetv3)')
+    ap.add_argument('--finger-occl', type=float, default=0.0, help='probability of synthetic finger occlusion')
     ap.add_argument('--epochs', type=int, default=40)
     ap.add_argument('--steps', type=int, default=300, help='batches per epoch')
     ap.add_argument('--batch', type=int, default=32)
@@ -248,13 +293,15 @@ def main():
     held = lambda it: it['take'] in a.val or it['i'] >= tails.get(it['take'], 1 << 30)  # noqa: E731
     tr = [it for it in items if not held(it)]
     va = [it for it in items if held(it)]
-    print('train %d views (%d positive), val %d' % (len(tr), sum(it['corners'] is not None for it in tr), len(va)))
+    print('train %d views (%d positive), val %d, arch %s' % (
+        len(tr), sum(it['corners'] is not None for it in tr), len(va), a.arch))
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
-    net = ScreenNet().to(dev)
-    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=a.epochs * a.steps)
-    dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch), a.batch, num_workers=a.workers,
-                                     persistent_workers=True)
+    net = (MobileUNet(pretrained=True) if a.arch == 'mobilenetv3' else ScreenNet()).to(dev)
+    lr = a.lr if a.lr is not None else (1e-3 if a.arch == 'mobilenetv3' else 2e-3)
+    opt = torch.optim.AdamW(net.parameters(), lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=a.epochs * a.steps)
+    dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch, finger_occl=a.finger_occl),
+                                     a.batch, num_workers=a.workers, persistent_workers=True)
     dv = torch.utils.data.DataLoader(Data(va, False), 32, num_workers=2) if va else None
     for ep in range(a.epochs):
         t0, tot = time.time(), 0.0
