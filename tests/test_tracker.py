@@ -230,3 +230,23 @@ def test_a_hint_is_searched_while_lost(monkeypatch):
     for cam, (x0, y0, x1, y1) in zip(cams, rois):
         u, v = cam.project(hint[None])[0][0]
         assert x0 < u < x1 and y0 < v < y1
+
+
+def test_the_periodic_whole_image_search_keeps_the_window(monkeypatch):
+    # every full_every-th set also searches the whole image at half size; a phone that only the
+    # window search finds (fingers across it break it up at half size) must not be lost then
+    import fip.tracker as T
+    cams = head_cams()
+    head = np.eye(4)
+    tr, R = _primed(cams, head)
+    tr.full_every = 1                                      # this set is a whole-image turn
+    real = T.find_candidates
+
+    def half_size_blind(img, mask=None, roi=None, **kw):
+        return [] if kw.get('downscale', 1) > 1 else real(img, mask, roi=roi, **kw)
+
+    monkeypatch.setattr(T, 'find_candidates', half_size_blind)
+    truth = Pose(R, np.array([0.025, -0.1, -0.414]))
+    r = tr.step(frameset(cams, truth, head, 3 * 33_000_000))
+    assert r.kind == 'stereo'
+    assert np.linalg.norm(r.pose.t - truth.t) < 0.006

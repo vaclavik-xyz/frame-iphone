@@ -145,17 +145,24 @@ class PhoneTracker:
                     # (dark widgets on a dim screen break it up otherwise) and allow a less
                     # solid patch; the prediction and the stereo check guard against the rest
                     kw = dict(close_px=max(7, int(0.3 * sides.min())), min_solidity=0.8)
-                    if not full:
-                        lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
-                        roi = (lo[0], lo[1], hi[0], hi[1])
+                    lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
+                    roi = (lo[0], lo[1], hi[0], hi[1])
             if roi is None:
                 # whole image: at half size, except every full_res_every-th set while nothing is
                 # tracked (a phone lying ~0.7 m away is too small at half size, docs/detection.md)
                 lost_turn = pred is None and self.lost % self.full_res_every == self.full_res_every - 1
                 kw['downscale'] = 1 if lost_turn else 2
-            cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
-            if roi is not None and not cands[k]:
-                cands[k] = find_candidates(f.image, self.masks[k], downscale=2)
+                cands[k] = find_candidates(f.image, self.masks[k], **kw)
+            else:
+                cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
+                if full or not cands[k]:
+                    # the whole image as well, at half size: something better elsewhere. Added
+                    # to the window's candidates, not instead of them: at half size a hand-held
+                    # phone broken up by fingers is often missed (every full_every-th set was
+                    # lost in the 2026-12-13 in-hand take, docs/detection.md)
+                    more = find_candidates(f.image, self.masks[k], downscale=2)
+                    cands[k] += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                        for o in cands[k])]
             if pred is None and getattr(self, 'hints', None):
                 for h in self.hints:                   # full size around each hint (a hand)
                     box = np.array(h)[None] + 0.15 * np.array([[sx, sy, sz] for sx in (-1, 1)
