@@ -73,7 +73,11 @@ class PhoneTracker:
                  scale_range=(0.7, 1.3), max_rms=0.004, gate_m=0.10, full_every=10,
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
                  island_score=80.0, island_dip=100.0, full_res_every=3,
-                 steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0)):
+                 steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
+                 net=None, lit=True):
+        """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
+        detector's (lit=False: the network's alone), docs/network.md."""
+        self.net, self.lit = net, lit
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
@@ -154,22 +158,28 @@ class PhoneTracker:
                     kw = dict(close_px=max(7, int(0.3 * sides.min())), min_solidity=0.8)
                     lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
                     roi = (lo[0], lo[1], hi[0], hi[1])
-            if roi is None:
-                # whole image: at half size, except every full_res_every-th set while nothing is
-                # tracked (a phone lying ~0.7 m away is too small at half size, docs/detection.md)
-                lost_turn = pred is None and self.lost % self.full_res_every == self.full_res_every - 1
-                kw['downscale'] = 1 if lost_turn else 2
-                cands[k] = find_candidates(f.image, self.masks[k], **kw)
-            else:
-                cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
-                if full or not cands[k]:
-                    # the whole image as well, at half size: something better elsewhere. Added
-                    # to the window's candidates, not instead of them: at half size a hand-held
-                    # phone broken up by fingers is often missed (every full_every-th set was
-                    # lost in the 2026-12-13 in-hand take, docs/detection.md)
-                    more = find_candidates(f.image, self.masks[k], downscale=2)
-                    cands[k] += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
-                                                        for o in cands[k])]
+            cands[k] = []
+            if self.lit:
+                if roi is None:
+                    # whole image: at half size, except every full_res_every-th set while nothing is
+                    # tracked (a phone lying ~0.7 m away is too small at half size, docs/detection.md)
+                    lost_turn = pred is None and self.lost % self.full_res_every == self.full_res_every - 1
+                    kw['downscale'] = 1 if lost_turn else 2
+                    cands[k] = find_candidates(f.image, self.masks[k], **kw)
+                else:
+                    cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
+                    if full or not cands[k]:
+                        # the whole image as well, at half size: something better elsewhere. Added
+                        # to the window's candidates, not instead of them: at half size a hand-held
+                        # phone broken up by fingers is often missed (every full_every-th set was
+                        # lost in the 2026-12-13 in-hand take, docs/detection.md)
+                        more = find_candidates(f.image, self.masks[k], downscale=2)
+                        cands[k] += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                            for o in cands[k])]
+            if self.net is not None:
+                found = self.net.candidates(f.image, self.masks[k], roi=roi)
+                cands[k] += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                     for o in cands[k])]
             if pred is None and getattr(self, 'hints', None):
                 for h in self.hints:                   # full size around each hint (a hand)
                     box = np.array(h)[None] + 0.15 * np.array([[sx, sy, sz] for sx in (-1, 1)

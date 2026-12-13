@@ -127,7 +127,11 @@ class Live:
                 print('camera source not ready (%s); retrying' % e, file=sys.stderr)
                 time.sleep(2.0)
                 continue
-            tracker = PhoneTracker(src.cameras())
+            net = None
+            if self.a.net:
+                from .screen_net import ScreenNet
+                net = ScreenNet(self.a.net)
+            tracker = PhoneTracker(src.cameras(), net=net)
             for fs in src.sets():
                 if self.stop:
                     return
@@ -291,6 +295,7 @@ def main():
     ap.add_argument('--log')
     ap.add_argument('--dump-lost', help='save camera images here about once a second while the phone is lost')
     ap.add_argument('--head-log', help='every head pose (250 Hz) as poses.jsonl, to refit --time-shift offline')
+    ap.add_argument('--net', help='also the screen network (ONNX model), docs/network.md')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")
     a = ap.parse_args()

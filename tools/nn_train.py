@@ -1,0 +1,237 @@
+"""Train the screen-segmentation network (docs/network.md) on a development machine.
+
+Data: OUT dirs from tools/nn_export.py (manifest.jsonl + img/). The network marks, per
+pixel, whether it lies on the phone's display (whatever it shows); fip.screen_net turns the
+mask into candidates for the tracker. Takes are split by name (--val TAKE...), never by set,
+so that neighbouring sets of one take don't end up on both sides.
+
+Augmentation: a random scale (0.22-1, so both the quarter-size whole image and a full-size
+window look familiar), a 256 px crop (mostly around the screen), flips and quarter turns,
+brightness, gamma, blur and noise; and, on a third of the positives, the screen's inside
+darkened and painted over with random blobs, so that it is the outline, not the brightness,
+that is learnt.
+
+usage: python tools/nn_train.py DATA... --out models/screen.onnx [--epochs 40] [--val TAKE...]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sys
+import time
+
+import cv2
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+CROP = 256
+
+
+# ---- model
+
+def cbr(i, o, s=1):
+    return nn.Sequential(nn.Conv2d(i, o, 3, s, 1, bias=False), nn.BatchNorm2d(o), nn.ReLU(inplace=True))
+
+
+class ScreenNet(nn.Module):
+    """A small U-Net: logits at half the input's size (input sides multiples of 32). Five
+    levels down to 1/32 and a dilated block there, so that a screen filling a 256 px window
+    is still seen whole (version 1 stopped at 1/16 and left holes in large uniform
+    screens); the extra levels are cheap at that resolution."""
+
+    def __init__(self, w=(8, 16, 32, 48, 64)):
+        super().__init__()
+        a, b, c, d, e = w
+        self.stem = nn.Sequential(cbr(1, a, 2), cbr(a, a))          # 1/2
+        self.e2 = nn.Sequential(cbr(a, b, 2), cbr(b, b))            # 1/4
+        self.e3 = nn.Sequential(cbr(b, c, 2), cbr(c, c))            # 1/8
+        self.e4 = nn.Sequential(cbr(c, d, 2), cbr(d, d))            # 1/16
+        self.e5 = nn.Sequential(cbr(d, e, 2), cbr(e, e),            # 1/32
+                                nn.Conv2d(e, e, 3, 1, 2, dilation=2, bias=False), nn.BatchNorm2d(e), nn.ReLU(inplace=True),
+                                nn.Conv2d(e, e, 3, 1, 4, dilation=4, bias=False), nn.BatchNorm2d(e), nn.ReLU(inplace=True))
+        self.u4 = cbr(e + d, d)
+        self.u3 = cbr(d + c, c)
+        self.u2 = cbr(c + b, b)
+        self.u1 = cbr(b + a, a)
+        self.head = nn.Conv2d(a, 1, 1)
+
+    def forward(self, x):
+        x1 = self.stem(x)
+        x2 = self.e2(x1)
+        x3 = self.e3(x2)
+        x4 = self.e4(x3)
+        x5 = self.e5(x4)
+        up = lambda t: F.interpolate(t, scale_factor=2.0, mode='nearest')  # noqa: E731
+        y = self.u4(torch.cat([up(x5), x4], 1))
+        y = self.u3(torch.cat([up(y), x3], 1))
+        y = self.u2(torch.cat([up(y), x2], 1))
+        y = self.u1(torch.cat([up(y), x1], 1))
+        return self.head(y)
+
+
+# ---- data
+
+def load_manifest(dirs):
+    items = []
+    for d in dirs:
+        with open(os.path.join(d, 'manifest.jsonl')) as f:
+            for line in f:
+                it = json.loads(line)
+                it['path'] = os.path.join(d, it['file'])
+                items.append(it)
+    return items
+
+
+def mask_of(shape, corners):
+    m = np.zeros(shape, np.uint8)
+    if corners is not None:
+        cv2.fillPoly(m, [np.round(np.array(corners) * 16).astype(np.int32)], 255, lineType=cv2.LINE_AA, shift=4)
+    return m
+
+
+def darken(img, m, rng):
+    """The screen's inside dimmed and painted with blobs: content the tracker can't see."""
+    inside = m > 127
+    out = img.astype(np.float32)
+    out[inside] *= rng.uniform(0.02, 0.5)
+    paint = np.zeros_like(out)
+    ys, xs = np.nonzero(inside)
+    if len(xs):
+        for _ in range(rng.integers(0, 12)):
+            j = rng.integers(len(xs))
+            r = max(2, int(rng.uniform(0.02, 0.15) * np.sqrt(len(xs))))
+            cv2.circle(paint, (int(xs[j]), int(ys[j])), r, float(rng.uniform(10, 200)), -1)
+        paint = cv2.GaussianBlur(paint, (0, 0), rng.uniform(0.5, 3))
+        out[inside] = np.maximum(out[inside], paint[inside])
+    return out.clip(0, 255).astype(np.uint8)
+
+
+def sample(it, rng, train=True):
+    img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
+    m = mask_of(img.shape, it['corners'])
+    if train and it['corners'] is not None and rng.random() < 0.33:
+        img = darken(img, m, rng)
+    s = rng.uniform(0.22, 1.0) if train else 0.5
+    img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    m = cv2.resize(m, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
+    H, W = img.shape
+    if H < CROP or W < CROP:
+        py, px = max(0, CROP - H), max(0, CROP - W)
+        img = cv2.copyMakeBorder(img, 0, py, 0, px, cv2.BORDER_CONSTANT, value=0)
+        m = cv2.copyMakeBorder(m, 0, py, 0, px, cv2.BORDER_CONSTANT, value=0)
+        H, W = img.shape
+    if it['corners'] is not None and rng.random() < 0.7:
+        c = np.array(it['corners']).mean(axis=0) * s + rng.uniform(-0.35, 0.35, 2) * CROP
+        x0 = int(np.clip(c[0] - CROP / 2, 0, W - CROP))
+        y0 = int(np.clip(c[1] - CROP / 2, 0, H - CROP))
+    else:
+        x0, y0 = int(rng.integers(0, W - CROP + 1)), int(rng.integers(0, H - CROP + 1))
+    img, m = img[y0:y0 + CROP, x0:x0 + CROP], m[y0:y0 + CROP, x0:x0 + CROP]
+    if train:
+        if rng.random() < 0.5:
+            img, m = img[:, ::-1], m[:, ::-1]
+        k = int(rng.integers(4))
+        img, m = np.rot90(img, k), np.rot90(m, k)
+        x = img.astype(np.float32) / 255.0
+        x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
+        if rng.random() < 0.3:
+            x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.3, 1.2))
+        x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
+    else:
+        x = img.astype(np.float32) / 255.0
+    t = cv2.resize(np.ascontiguousarray(m), (CROP // 2, CROP // 2), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    return np.ascontiguousarray(x, np.float32)[None] - 0.5, t[None]
+
+
+class Data(torch.utils.data.Dataset):
+    def __init__(self, items, train, n=None):
+        self.items, self.train, self.n = items, train, n or len(items)
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, k):
+        rng = np.random.default_rng(None if self.train else k)
+        it = self.items[k % len(self.items)] if not self.train else self.items[rng.integers(len(self.items))]
+        x, t = sample(it, rng, self.train)
+        return torch.from_numpy(x), torch.from_numpy(t)
+
+
+def loss_fn(logits, t):
+    bce = F.binary_cross_entropy_with_logits(logits, t, pos_weight=torch.tensor(3.0, device=t.device))
+    p = torch.sigmoid(logits)
+    inter = (p * t).sum((1, 2, 3))
+    dice = 1 - (2 * inter + 1) / (p.sum((1, 2, 3)) + t.sum((1, 2, 3)) + 1)
+    return bce + 0.5 * dice.mean()
+
+
+def evaluate(net, dl, dev):
+    net.eval()
+    tp = fp = fn = 0.0
+    with torch.no_grad():
+        for x, t in dl:
+            p = (torch.sigmoid(net(x.to(dev))) > 0.5).float().cpu()
+            tb = (t > 0.5).float()
+            tp += (p * tb).sum().item()
+            fp += (p * (1 - tb)).sum().item()
+            fn += ((1 - p) * tb).sum().item()
+    net.train()
+    return tp / max(tp + fp + fn, 1), fp
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('data', nargs='+')
+    ap.add_argument('--out', default='models/screen.onnx')
+    ap.add_argument('--epochs', type=int, default=40)
+    ap.add_argument('--steps', type=int, default=300, help='batches per epoch')
+    ap.add_argument('--batch', type=int, default=32)
+    ap.add_argument('--val', nargs='*', default=[], help='takes held out whole')
+    ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET',
+                    help="a take's sets from SET on held out (its start trains)")
+    ap.add_argument('--workers', type=int, default=6)
+    a = ap.parse_args()
+    items = load_manifest(a.data)
+    tails = {t: int(i) for t, i in (v.rsplit(':', 1) for v in a.val_tail)}
+    held = lambda it: it['take'] in a.val or it['i'] >= tails.get(it['take'], 1 << 30)  # noqa: E731
+    tr = [it for it in items if not held(it)]
+    va = [it for it in items if held(it)]
+    print('train %d views (%d positive), val %d' % (len(tr), sum(it['corners'] is not None for it in tr), len(va)))
+    dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
+    net = ScreenNet().to(dev)
+    opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=a.epochs * a.steps)
+    dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch), a.batch, num_workers=a.workers,
+                                     persistent_workers=True)
+    dv = torch.utils.data.DataLoader(Data(va, False), 32, num_workers=2) if va else None
+    for ep in range(a.epochs):
+        t0, tot = time.time(), 0.0
+        for x, t in dl:
+            loss = loss_fn(net(x.to(dev)), t.to(dev))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            sched.step()
+            tot += loss.item()
+        msg = 'epoch %d  loss %.4f  %.0f s' % (ep, tot / a.steps, time.time() - t0)
+        if dv is not None:
+            iou, fp = evaluate(net, dv, dev)
+            msg += '  val IoU %.3f  false px %d' % (iou, fp)
+        print(msg, flush=True)
+    net.eval().cpu()
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    torch.save(net.state_dict(), os.path.splitext(a.out)[0] + '.pt')
+    torch.onnx.export(net, torch.zeros(1, 1, CROP, CROP), a.out, input_names=['image'], output_names=['logits'],
+                      dynamic_axes={'image': {2: 'h', 3: 'w'}, 'logits': {2: 'h2', 3: 'w2'}}, opset_version=17,
+                      dynamo=False)
+    print('wrote', a.out)
+
+
+if __name__ == '__main__':
+    main()

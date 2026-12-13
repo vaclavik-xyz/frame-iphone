@@ -9,6 +9,7 @@ candidate (grey), the chosen ones (green) and the fitted screen projected back (
 its "top" end marked).
 
 usage: python tools/replay.py REC... [--every N] [--sheets K] [--out DIR] [--csv FILE]
+                                   [--net MODEL.onnx] [--no-lit]
 """
 from __future__ import annotations
 
@@ -54,7 +55,11 @@ def overlay(fs, res, tracker, path):
 
 def run(rec, a, rows):
     src = RecordingSource(rec, use_poses=not a.no_poses)
-    tr = PhoneTracker(src.cameras())
+    net = None
+    if a.net:
+        from fip.screen_net import ScreenNet
+        net = ScreenNet(a.net)
+    tr = PhoneTracker(src.cameras(), net=net, lit=not a.no_lit)
     take = os.path.basename(rec.rstrip('/'))
     od = os.path.join(a.out, take) if a.out else None
     if od:
@@ -116,6 +121,8 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--csv')
     ap.add_argument('--no-poses', action='store_true')
+    ap.add_argument('--net', help='also the screen network (ONNX), docs/network.md')
+    ap.add_argument('--no-lit', action='store_true', help='without the lit-quad detector')
     a = ap.parse_args()
     rows = []
     for r in a.recs:

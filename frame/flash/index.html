@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Flash">
+<title>Flash</title>
+<!--
+  Training-data recording for the screen detector (docs/network.md): the whole display
+  alternates between full white (WHITE_MS: the lit-quad tracker finds the phone then and
+  gives the label) and arbitrary content (CONTENT_MS: dark, home-screen-like, text, photo-
+  like; the label is interpolated from the white phases around it). Served from the Frame
+  by frame/flash.sh; open it on the iPhone and "Add to Home Screen" for a full-screen view.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; overflow: hidden; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const WHITE_MS = 200, CONTENT_MS = 300;
+const c = document.getElementById('c');
+const g = c.getContext('2d');
+let W = 0, H = 0;
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  W = c.width = Math.round(innerWidth * d);
+  H = c.height = Math.round(innerHeight * d);
+}
+addEventListener('resize', resize);
+resize();
+
+const R = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const hsl = (h, s, l) => `hsl(${h},${s}%,${l}%)`;
+
+function rrect(x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
+}
+function flat(l) { g.fillStyle = hsl(0, 0, l); g.fillRect(0, 0, W, H); }
+function wallpaper(dark) {
+  const gr = g.createLinearGradient(0, 0, R(0, W), H);
+  const h = R(0, 360);
+  gr.addColorStop(0, hsl(h, R(20, 80), dark ? R(3, 25) : R(40, 80)));
+  gr.addColorStop(1, hsl(h + R(-90, 90), R(20, 80), dark ? R(3, 25) : R(40, 80)));
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+}
+function homescreen() {
+  wallpaper(Math.random() < 0.7);
+  const cols = 4, s = W / 5.2, gap = (W - cols * s) / (cols + 1);
+  const rows = Math.floor(R(3, 7));
+  for (let r = 0; r < rows; r++)
+    for (let k = 0; k < cols; k++) {
+      if (Math.random() < 0.15) continue;
+      g.fillStyle = hsl(R(0, 360), R(30, 90), R(15, 70));
+      rrect(gap + k * (s + gap), H * 0.08 + r * (s * 1.35), s, s, s * 0.22);
+    }
+  g.fillStyle = 'rgba(255,255,255,0.18)';
+  rrect(gap * 0.5, H - s * 1.5, W - gap, s * 1.3, s * 0.35);           // the dock
+  for (let k = 0; k < cols; k++) {
+    g.fillStyle = hsl(R(0, 360), R(30, 90), R(25, 70));
+    rrect(gap + k * (s + gap), H - s * 1.35, s, s, s * 0.22);
+  }
+}
+function text(dark) {
+  flat(dark ? R(0, 12) : R(88, 100));
+  const lh = R(H / 60, H / 25);
+  for (let y = lh * 2; y < H - lh; y += lh * R(1.3, 2.2)) {
+    g.fillStyle = hsl(R(200, 230), R(0, 20), dark ? R(55, 95) : R(5, 45));
+    g.fillRect(W * 0.06, y, W * R(0.3, 0.88), lh * 0.55);
+  }
+}
+function photo() {
+  wallpaper(Math.random() < 0.5);
+  for (let i = 0; i < 12; i++) {
+    const x = R(0, W), y = R(0, H), r = R(W / 10, W / 1.5);
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, hsl(R(0, 360), R(20, 90), R(5, 85)));
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  }
+}
+function widgets() {
+  wallpaper(true);
+  const m = W * 0.06, w = (W - 3 * m) / 2;
+  for (let y = H * 0.07; y < H * 0.85; y += w + m)
+    for (let k = 0; k < 2; k++) {
+      g.fillStyle = Math.random() < 0.5 ? 'rgba(30,30,30,0.85)' : hsl(R(0, 360), R(10, 60), R(10, 60));
+      rrect(m + k * (w + m), y, w, w * (Math.random() < 0.3 ? 0.5 : 1), w * 0.12);
+    }
+}
+const CONTENT = [
+  () => flat(0), () => flat(R(5, 20)), () => flat(R(25, 60)),
+  homescreen, homescreen, () => text(true), () => text(false), photo, widgets,
+];
+
+let white = true;
+function step() {
+  if (white) { g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); }
+  else pick(CONTENT)();
+  setTimeout(() => { white = !white; requestAnimationFrame(step); }, white ? WHITE_MS : CONTENT_MS);
+}
+step();
+</script>
+</body>
+</html>
