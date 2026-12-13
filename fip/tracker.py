@@ -53,6 +53,7 @@ class Result:
                                           # prediction (continuity) would have chosen
     island_mm: Optional[float] = None     # running median: island centre below the pose's +x edge
     steady: bool = False                  # acquired without the island (PhoneTracker._steady)
+    by_net: bool = False                  # acquired without the island (PhoneTracker._by_net)
 
 
 def _closest_point(o1, d1, o2, d2):
@@ -74,10 +75,11 @@ class PhoneTracker:
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
                  island_score=80.0, island_dip=100.0, full_res_every=3,
                  steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
-                 net=None, lit=True):
+                 net=None, lit=True, net_acquire_rms=0.003):
         """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
         detector's (lit=False: the network's alone), docs/network.md."""
         self.net, self.lit = net, lit
+        self.net_acquire_rms = net_acquire_rms
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
@@ -232,11 +234,15 @@ class PhoneTracker:
                     best, score = p, sc
                     break
             if best is None:
-                best = self._steady(fs, poses, head)
-                if best is None:
-                    res.kind = 'none'
-                    return res
-                res.steady = True
+                best = self._by_net(poses)
+                if best is not None:
+                    res.by_net = True
+                else:
+                    best = self._steady(fs, poses, head)
+                    if best is None:
+                        res.kind = 'none'
+                        return res
+                    res.steady = True
                 score = self._island(fs, best[0])
         pose, chosen = best
         if abs(score) >= self.island_score:
@@ -266,6 +272,20 @@ class PhoneTracker:
         res.world = Mw if head is not None else None
         self.prev2, self.prev = self.prev, (fs.t_ns, Mw)
         return res
+
+    def _by_net(self, poses):
+        """Acquiring without the island: a stereo pose whose candidates the network found in
+        both cameras, of the screen's size, fitting well. The network itself tells a phone's
+        display from other bright quads (no candidate in the takes without a phone,
+        docs/network.md); the island is covered by a thumb or by the content too often while
+        typing or scrolling (live test 4: lost with good network pairs in both cameras)."""
+        if self.net is None or not self.net_acquire_rms:
+            return None
+        from .screen_net import NET_LEVEL
+        lo, hi = self.steady_scale
+        ok = [p for p in poses if len(p[1]) == 2 and all(c.level == NET_LEVEL for c in p[1].values())
+              and p[0].rms_rad <= self.net_acquire_rms and lo < p[0].scale < hi]
+        return min(ok, key=lambda p: p[0].rms_rad) if ok else None
 
     def _steady(self, fs: FrameSet, poses, head):
         """Acquiring without the island: the best-fitting stereo pose of the phone's size, once

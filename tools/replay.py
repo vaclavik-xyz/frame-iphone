@@ -98,6 +98,7 @@ def run(rec, a, rows):
         print('  island seen in %.0f%% of posed sets; it turned the continuity choice 180 deg in %d'
               % (100 * np.mean(np.abs(isl) >= tr.island_score), sum(r.island_turned for r in posed)))
         print('  acquired without the island (steady): %d times' % sum(r.steady for r in posed))
+        print('  acquired without the island (network pair): %d times' % sum(getattr(r, 'by_net', False) for r in posed))
     jumps = 0
     for p, q in zip(posed, posed[1:]):
         if q.t_ns - p.t_ns < 100_000_000:

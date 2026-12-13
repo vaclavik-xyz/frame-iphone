@@ -318,3 +318,27 @@ def test_the_network_alone_searches_the_whole_image_when_its_window_is_empty():
         assert r.kind == 'stereo'
     assert any(roi is not None for roi in calls)            # the second set had a window
     assert np.linalg.norm(r.pose.t - np.array([0.02, -0.1, -0.418])) < 0.006
+
+
+def test_a_network_pair_is_acquired_without_the_island():
+    # both cameras' candidates from the network (level 0), the screen's size: taken at once,
+    # where the lit-quad pair of the same screen without the island is not
+    from fip.screen_net import NET_LEVEL
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    fs = _islandless(cams, truth, head, 0)
+
+    class AsNet:
+        def candidates(self, img, mask=None, roi=None):
+            cs = find_candidates(img, mask)
+            for c in cs:
+                c.level = NET_LEVEL
+            return cs
+
+    assert PhoneTracker({c.name: c for c in cams}).step(fs).pose is None
+    r = PhoneTracker({c.name: c for c in cams}, net=AsNet(), lit=False).step(fs)
+    assert r.pose is not None and r.by_net
+    assert np.linalg.norm(r.pose.t - truth.t) < 0.006
+    big = _islandless(cams, truth, head, 0, size=(0.172, 0.083))    # 15% too big: not taken
+    assert PhoneTracker({c.name: c for c in cams}, net=AsNet(), lit=False).step(big).pose is None

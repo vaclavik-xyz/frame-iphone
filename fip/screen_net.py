@@ -17,6 +17,7 @@ import numpy as np
 
 from .detect import Candidate, find_edges, fit_quad
 
+NET_LEVEL = -1     # Candidate.level of the network's candidates (lit-quad ones carry their threshold; _cross uses 0)
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'models', 'screen.onnx')
 
 
@@ -110,6 +111,6 @@ class ScreenNet:
             return None
         ring = (cv2.dilate(m, np.ones((9, 9), np.uint8)) > 0) & (m == 0)
         inside = img[m > 0]
-        return Candidate(corners=corners.astype(float), level=0, area=area, solidity=1.0, fit_px=0.0,
+        return Candidate(corners=corners.astype(float), level=NET_LEVEL, area=area, solidity=1.0, fit_px=0.0,
                          mean_in=float(inside.mean()), mean_ring=float(img[ring].mean()) if ring.any() else 0.0,
                          sat=float((inside >= 250).mean()))
