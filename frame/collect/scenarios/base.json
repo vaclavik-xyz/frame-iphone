@@ -1,0 +1,59 @@
+{
+  "name": "base",
+  "steps": [
+    {
+      "id": "flash-hand",
+      "instruction": "Drž telefon na výšku v ruce a pomalu s ním pohybuj — blíže, dál, do stran, nakláněj ho a otáčej hlavu.",
+      "phone": "flash",
+      "seconds": 60,
+      "record": true,
+      "labels": "flash",
+      "role": "train"
+    },
+    {
+      "id": "flash-thumb",
+      "instruction": "Drž telefon v ruce a pohybuj palcem a prsty přes displej, jako když píšeš nebo posouváš obrazovku.",
+      "phone": "flash",
+      "seconds": 50,
+      "record": true,
+      "labels": "flash",
+      "role": "train"
+    },
+    {
+      "id": "flash-landscape",
+      "instruction": "Otoč telefon na šířku (na ležato), drž ho v jedné nebo obou rukou a pomalu s ním pohybuj a nakláněj ho.",
+      "phone": "flash",
+      "seconds": 45,
+      "record": true,
+      "labels": "flash",
+      "role": "train"
+    },
+    {
+      "id": "flash-desk",
+      "instruction": "Polož telefon displejem nahoru na stůl, podívej se na něj z různých úhlů, pak ho zvedni do ruky a znovu polož.",
+      "phone": "flash",
+      "seconds": 45,
+      "record": true,
+      "labels": "flash",
+      "role": "train"
+    },
+    {
+      "id": "free-apps",
+      "instruction": "Používej vlastní aplikace v ruce: přejdi na plochu, otevři Nastavení a Safari, piš a posouvej stránky.",
+      "phone": "free",
+      "seconds": 60,
+      "record": true,
+      "labels": "tracker",
+      "role": "bench"
+    },
+    {
+      "id": "no-phone",
+      "instruction": "Schovej telefon z dohledu (displejem dolů nebo za záda) a pomalu se rozhlížej po místnosti, i po rukou a stole.",
+      "phone": "none",
+      "seconds": 40,
+      "record": true,
+      "labels": "none",
+      "role": "negative"
+    }
+  ]
+}
