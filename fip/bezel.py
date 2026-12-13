@@ -85,10 +85,22 @@ class PhoneBezel:
         base[..., 3] = np.clip(np.round(body_cov * 255.0), 0, 255).astype(np.uint8)
 
         scr_cov = _aa_mask(_rounded_rect_sdf(h, w, r_scr))
+        # Precompute only the 4 small corner boxes where scr_cov < 1 (avoids full-frame boolean indexing)
+        c_sz = min(h // 2, w // 2, int(np.ceil(r_scr)) + 2)
+        corners = []
+        for ys, xs in (
+            (slice(0, c_sz), slice(0, c_sz)),
+            (slice(0, c_sz), slice(w - c_sz, w)),
+            (slice(h - c_sz, h), slice(0, c_sz)),
+            (slice(h - c_sz, h), slice(w - c_sz, w)),
+        ):
+            a = scr_cov[ys, xs, None]
+            bg = base[pad + ys.start:pad + ys.stop, pad + xs.start:pad + xs.stop, :3].astype(np.float32) * (1.0 - a)
+            corners.append((ys, xs, a, bg))
         # Exact physical width of the padded overlay so inner display stays SCREEN_M
         total_width_m = width_m * (W / float(w))
 
-        entry = (base, pad, pad, scr_cov, total_width_m)
+        entry = (base, pad, pad, corners, total_width_m)
         self._cache[(h, w)] = entry
         return entry
 
@@ -100,19 +112,12 @@ class PhoneBezel:
     def apply(self, img: np.ndarray) -> tuple[np.ndarray, float]:
         """Return (framed_rgba, overlay_width_m) for an H x W x 4 RGBA display image."""
         h, w = img.shape[:2]
-        base, py, px, scr_cov, total_width_m = self._template(h, w)
+        base, py, px, corners, total_width_m = self._template(h, w)
         out = base.copy()
         roi = out[py:py + h, px:px + w]
-        # Blend only where screen coverage < 1 (the 4 rounded corners) or copy straight inside
-        interior = scr_cov >= 0.999
-        roi[interior, :3] = img[interior, :3]
-        roi[interior, 3] = 255
-        edge = (scr_cov > 0.0) & (~interior)
-        if np.any(edge):
-            a = scr_cov[edge, None]
-            roi[edge, :3] = np.clip(
-                img[edge, :3].astype(np.float32) * a + roi[edge, :3].astype(np.float32) * (1.0 - a),
-                0, 255,
-            ).astype(np.uint8)
-            roi[edge, 3] = 255
+        roi[:] = img
+        roi[..., 3] = 255
+        for ys, xs, a, bg in corners:
+            blended = img[ys, xs, :3].astype(np.float32) * a + bg
+            roi[ys, xs, :3] = np.clip(blended, 0, 255).astype(np.uint8)
         return out, total_width_m
