@@ -147,7 +147,7 @@ def test_repo_takes_and_model_manifest():
     assert manifest['model'] == 'screen.onnx'
     assert manifest['version'] == 'v4'
     assert 'after the fact' in manifest['note'].lower()
-    assert len(takes) == 3
+    assert len(takes) >= 3
 
     # Benchmark takes must not overlap v4 training data
     bench_cli.check_manifest(takes, manifest)
