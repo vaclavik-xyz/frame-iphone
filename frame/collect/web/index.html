@@ -330,6 +330,106 @@
   let W = 0, H = 0;
   let activeRecKey = null;
   let activeRecMode = null;
+  let activeStepId = '';
+
+  // Interactive edge/corner targets + finger drawing trail during flash-thumb
+  let touchTarget = { nx: 0.14, ny: 0.86 };
+  let touchTrail = [];
+  let touchDrawing = false;
+  let lastTouchLogMs = 0;
+
+  function pickNextTarget() {
+    // Bias toward corners, edges and lower keyboard zone where fingers break tracking
+    const spots = [
+      [0.10, 0.14], [0.90, 0.14], [0.10, 0.88], [0.90, 0.88],
+      [0.50, 0.88], [0.12, 0.50], [0.88, 0.50], [0.50, 0.16],
+      [0.25, 0.72], [0.75, 0.72], [0.50, 0.50],
+    ];
+    let next = pick(spots);
+    for (let i = 0; i < 4 && Math.hypot(next[0] - touchTarget.nx, next[1] - touchTarget.ny) < 0.25; i++) {
+      next = pick(spots);
+    }
+    touchTarget = { nx: next[0], ny: next[1] };
+  }
+
+  function drawTouchOverlay() {
+    if (activeStepId !== 'flash-thumb') return;
+    // Draw finger trail
+    if (touchTrail.length > 1) {
+      g.save();
+      g.strokeStyle = 'rgba(56, 211, 124, 0.85)';
+      g.lineWidth = Math.max(6, W * 0.018);
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(touchTrail[0].nx * W, touchTrail[0].ny * H);
+      for (let i = 1; i < touchTrail.length; i++) {
+        g.lineTo(touchTrail[i].nx * W, touchTrail[i].ny * H);
+      }
+      g.stroke();
+      g.restore();
+    }
+    // Draw target ring
+    const tx = touchTarget.nx * W;
+    const ty = touchTarget.ny * H;
+    const tr = Math.max(28, W * 0.085);
+    g.save();
+    g.beginPath();
+    g.arc(tx, ty, tr, 0, Math.PI * 2);
+    g.fillStyle = 'rgba(255, 90, 95, 0.85)';
+    g.fill();
+    g.lineWidth = Math.max(4, W * 0.01);
+    g.strokeStyle = '#ffffff';
+    g.stroke();
+    g.beginPath();
+    g.arc(tx, ty, tr * 0.28, 0, Math.PI * 2);
+    g.fillStyle = '#ffffff';
+    g.fill();
+    g.restore();
+  }
+
+  function handleCanvasPointer(kind, ev) {
+    if (activeRecKey === null || !W || !H) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+    if (kind === 'down') {
+      touchDrawing = true;
+      touchTrail = [{ nx, ny }];
+    } else if (kind === 'move') {
+      if (!touchDrawing) return;
+      touchTrail.push({ nx, ny });
+      if (touchTrail.length > 40) touchTrail.shift();
+    } else {
+      touchDrawing = false;
+    }
+    let hit = false;
+    if (activeStepId === 'flash-thumb' && Math.hypot(nx - touchTarget.nx, ny - touchTarget.ny) < 0.14) {
+      hit = true;
+      pickNextTarget();
+    }
+    const nowMs = performance.now();
+    if (kind !== 'move' || hit || nowMs - lastTouchLogMs >= 50) {
+      lastTouchLogMs = nowMs;
+      logQueue.push({
+        t: performance.timeOrigin + nowMs,
+        mode: activeRecMode,
+        content: 'touch-' + kind,
+        nx: Number(nx.toFixed(4)),
+        ny: Number(ny.toFixed(4)),
+        hit,
+      });
+      if (logQueue.length > MAX_LOG_QUEUE) logQueue = logQueue.slice(-MAX_LOG_QUEUE);
+    }
+    if (!flashWhite && activeStepId === 'flash-thumb') {
+      drawTouchOverlay();
+    }
+  }
+  canvas.addEventListener('pointerdown', ev => handleCanvasPointer('down', ev));
+  canvas.addEventListener('pointermove', ev => handleCanvasPointer('move', ev));
+  canvas.addEventListener('pointerup', ev => handleCanvasPointer('up', ev));
+  canvas.addEventListener('pointercancel', ev => handleCanvasPointer('up', ev));
 
   function resizeCanvas() {
     const d = window.devicePixelRatio || 1;
@@ -553,6 +653,7 @@
         document.body.style.background = '#000';
         const [label, fn] = pick(generators);
         fn();
+        drawTouchOverlay();
         queueLog(mode, label);
       }
       const waitMs = flashWhite ? WHITE_MS : CONTENT_MS;
@@ -658,7 +759,8 @@
       els.countdownNum.textContent = String(sec);
     } else if (phase === 'recording') {
       const mode = (step && step.phone) || 'none';
-      const recKey = `${state.step_index}:${step ? step.id : ''}:${mode}`;
+      activeStepId = (step && step.id) || '';
+      const recKey = `${state.step_index}:${activeStepId}:${mode}`;
       enterRecordingDisplay(recKey, mode);
     } else if (phase === 'review') {
       showScreen('review');
