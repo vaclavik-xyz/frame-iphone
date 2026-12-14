@@ -377,37 +377,27 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             img = occlude_fingers(img, q, rng)
 
     q_centre = q.mean(axis=0)
-    # Radius of the phone from its centre so arbitrary rotation never clips corners outside the crop
+    # Use the phone's actual long-side length so scale is rotation-invariant and matches inference margin=1.65
+    long_side = max(float(np.linalg.norm(q[1] - q[0])), float(np.linalg.norm(q[2] - q[3])), 32.0)
     radius = float(np.linalg.norm(q - q_centre[None, :], axis=1).max())
-    span = max(2.0 * radius, 32.0)
-    margin = float(rng.uniform(1.25, 2.85)) if train else 1.65
-    side = max(64, int(round(span * margin)))
+    margin = float(rng.uniform(1.25, 2.25)) if train else 1.65
+    side = max(64.0, long_side * margin)
     # Bound centre jitter so all 4 corners remain inside [0.04, 0.96] for any rotation angle
     max_jit = max(0.0, 0.46 * side - radius)
     cx = float(q_centre[0]) + (float(rng.uniform(-max_jit, max_jit)) if train else 0.0)
     cy = float(q_centre[1]) + (float(rng.uniform(-max_jit, max_jit)) if train else 0.0)
 
     if train:
-        # Full 360-degree rotation via oversized square crop (no black corner wedges)
+        # Exact single-step affine warp: zero rounding/scale mismatch between pixels and corner labels
         angle_deg = float(rng.uniform(0.0, 360.0))
-        side_big = int(np.ceil(side * 1.46))
-        big_px = int(round(CROP_SIZE * 1.46))
-        if (big_px - CROP_SIZE) % 2:
-            big_px += 1
-        bx0 = int(round(cx - side_big * 0.5))
-        by0 = int(round(cy - side_big * 0.5))
-        big_crop = extract_square_crop(img, bx0, by0, side_big, big_px)
-        M_rot = cv2.getRotationMatrix2D((big_px * 0.5, big_px * 0.5), angle_deg, 1.0)
-        rot_big = cv2.warpAffine(big_crop, M_rot, (big_px, big_px), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        off = (big_px - CROP_SIZE) // 2
-        crop = rot_big[off:off + CROP_SIZE, off:off + CROP_SIZE]
-        # Transform corners identically: scale around (cx, cy) and rotate by angle_deg (CCW in image y-down)
-        rad = np.deg2rad(angle_deg)
-        ca, sa = float(np.cos(rad)), float(np.sin(rad))
-        rel = (q - np.array([cx, cy], dtype=np.float32)) / float(side)
-        rx = rel[:, 0] * ca + rel[:, 1] * sa
-        ry = -rel[:, 0] * sa + rel[:, 1] * ca
-        qn = np.stack([rx + 0.5, ry + 0.5], axis=1).astype(np.float32)
+        scale = float(CROP_SIZE) / side
+        M_aff = cv2.getRotationMatrix2D((cx, cy), angle_deg, scale)
+        M_aff[0, 2] += CROP_SIZE * 0.5 - cx
+        M_aff[1, 2] += CROP_SIZE * 0.5 - cy
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+        crop = cv2.warpAffine(img, M_aff, (CROP_SIZE, CROP_SIZE), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        q_px = q @ M_aff[:, :2].T + M_aff[:, 2]
+        qn = (q_px / float(CROP_SIZE)).astype(np.float32)
         qn = canonical_quad(qn)
         if rng.random() < 0.5:
             crop = crop[:, ::-1]
@@ -421,10 +411,11 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.3, 1.2))
         x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
     else:
-        sx0 = int(round(cx - side * 0.5))
-        sy0 = int(round(cy - side * 0.5))
-        crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
-        qn = (q - np.array([sx0, sy0], dtype=np.float32)) / float(side)
+        s_int = max(64, int(round(side)))
+        sx0 = int(round(cx - s_int * 0.5))
+        sy0 = int(round(cy - s_int * 0.5))
+        crop = extract_square_crop(img, sx0, sy0, s_int, CROP_SIZE)
+        qn = (q - np.array([sx0, sy0], dtype=np.float32)) / float(s_int)
         x = crop.astype(np.float32) / 255.0
 
     qn = np.clip(qn, 0.0, 1.0).astype(np.float32)
