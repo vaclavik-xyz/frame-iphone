@@ -1,0 +1,30 @@
+{
+  "model": "corners-v5-ui-hardneg.onnx",
+  "version": "corner-v5-small-ui-hardneg",
+  "note": "Pretrained MobileNetV3-Small 64x64 DSNT 4-corner regressor distilled from corner-v3-large on NVIDIA GB10 (5955 views, 5747 pos, 80 epochs x 250 steps, batch 64, lr 1.5e-3, BF16, 35% synthetic dark UI/keyboard/glare, 45% finger occlusion, 25% directional motion blur, hard-negative background mining; best val_med 1.50 px, pres_acc 1.000).",
+  "trained_on": [
+    {"take": "20261212-171516-01-nophone"},
+    {"take": "20261212-172651-01-light-auto-near"},
+    {"take": "20261212-172720-02-light-auto-far"},
+    {"take": "20261212-172750-03-light-max-near"},
+    {"take": "20261212-172819-04-light-max-far"},
+    {"take": "20261212-172848-05-use-thumb"},
+    {"take": "20261212-172923-06-landscape"},
+    {"take": "20261212-172952-07-away"},
+    {"take": "20261212-174455-still-headstill"},
+    {"take": "20261212-174531-still-headmove"},
+    {"take": "20261213-161537-inhand-desk", "to_set": 299},
+    {"take": "20261213-181118-inhand-content"},
+    {"take": "20261213-181222-desk-pickup"},
+    {"take": "20261213-212306-flash", "to_set": 1099},
+    {"take": "20261213-231441-20261213-2314-base-flash-hand"},
+    {"take": "20261213-231756-20261213-2314-base-flash-thumb"},
+    {"take": "20261213-231900-20261213-2314-base-flash-landscape"},
+    {"take": "20261213-232003-20261213-2314-base-flash-desk"},
+    {"take": "20261214-012148-20261214-0118-base-flash-hand"},
+    {"take": "20261214-012305-20261214-0118-base-flash-thumb"},
+    {"take": "20261214-012409-20261214-0118-base-flash-landscape"},
+    {"take": "20261214-012506-20261214-0118-base-flash-desk"},
+    {"take": "20261214-013245-20261214-013136-touch-flash-thumb"}
+  ]
+}

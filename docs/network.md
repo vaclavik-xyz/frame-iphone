@@ -153,13 +153,18 @@ motion blur and finger occlusion, `corners-v4-distill.onnx` (`MobileNetV3-Small`
 corner L1 + presence BCE, 80 epochs × 250 steps, batch 64, BF16, 40% finger occlusion, 25%
 directional motion blur; best `val_med = 1.27 px`, `pres_acc = 1.000`).
 
-Offline stress test on the held-out `val` split (`tools/corner_eval.py`, 246 positive + 237
+Offline stress test on the held-out `val` split (`tools/corner_eval.py`, 246 positive + 235
 negative crops, `min_conf = 0.95`, measured on Mac CPU):
 
-| model | size | clean med/p90 (rec) | fingers med/p90 (rec) | blur med/p90 (rec) | FP | Mac ms |
-|---|---:|---|---|---|---|---:|
-| `corners.onnx` (`v3-large`) | 12.0 MB | 1.69 / 2.41 px (100%) | 2.04 / 3.23 px (100%) | 1.98 / 2.98 px (100%) | 0 / 237 | 5.70 |
-| `corners-v4-distill.onnx` (`v4-small`) | 3.95 MB | **1.62** / 3.03 px (100%) | 2.24 / 3.67 px (100%) | **1.92 / 2.96 px** (100%) | 0 / 237 | **3.10** |
+| model | size | clean med/p90 (rec) | fingers med/p90 (rec) | blur med/p90 (rec) | dark_ui med/p90 (rec) | FP | Mac ms |
+|---|---:|---|---|---|---|---|---:|
+| `corners.onnx` (`v3-large`) | 12.0 MB | 1.69 / 2.41 px (100%) | **2.24 / 3.30 px** (100%) | 1.94 / 2.82 px (100%) | 2.21 / 7.35 px (100%) | 0 / 235 | 5.75 |
+| `corners-v4-distill.onnx` (`v4-small`) | 3.95 MB | **1.62** / 3.03 px (100%) | 2.30 / 3.73 px (100%) | **1.84** / 2.89 px (100%) | 2.86 / 4.88 px (90%) | 0 / 235 | **3.08** |
+| `corners-v5-ui-hardneg.onnx` (`v5-small`) | 3.95 MB | 1.93 / 3.21 px (100%) | 2.49 / 3.90 px (100%) | 2.02 / 3.13 px (100%) | **1.63 / 3.39 px (100%)** | 0 / 235 | **3.08** |
 
-Frame end-to-end `bench.py` comparison (including `FlowBridge`, stabilized `PoseFilter`, and
-parallel stereo detection) is pending until the Frame is back online.
+`v5-small` (adding 35% synthetic dark UI/keyboard/glare, 45% finger occlusion, and hard-negative
+background mining on top of `v3-large` distillation) cuts `dark_ui` p90 error in half vs `v3-large`
+(7.35 → 3.39 px) and lifts `v4-small`'s `dark_ui` recall from 90% to 100%, with 0/235 FP at 3.08 ms.
+Frame end-to-end `bench.py` A/B comparison across `v3-large`, `v4-small`, and `v5-small` (together
+with `FlowBridge`, Huber IRLS `stereo_pose`, stabilized `PoseFilter`, and parallel stereo detection)
+is pending until the Frame is back online.
