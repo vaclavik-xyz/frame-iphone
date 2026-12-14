@@ -53,3 +53,23 @@ repeats, or `--step-ms` for a deterministic comparison, before trusting a point.
 prediction does not help. What the misses are made of: corner error over 4 mm on shown
 ticks; the lever is the detection's corners (and the truth's bias towards the lit-quad
 detector's corners), not the filter.
+
+## Pose filter (2026-12-15 night, code at c077a07)
+
+Live tests 13 and 14 shook (docs/measurements.md, pose filter replay). Same 7 takes, v4 +
+`corners-v7-peaks-large` cascade, `lit=false live.hold=0.8`, nothing else running on the
+Frame. Shake and flips are new columns (`fip.bench._shake_and_flips`, need no truth, not
+in the score): shake is the drawn corners' second difference per render tick, flips the
+ticks whose top end turned over.
+
+| filter | score (miss %) | shake p90 (mm, pooled) | flips |
+|---|---|---|---|
+| One Euro, the old default | 21.25 | 5.81 | 16 |
+| One Euro `d_cutoff=0.7 max_ahead=0.05 rot_beta=1` | 20.79 | 2.62 | 13 |
+| **Kalman, defaults** (`KalmanPoseFilter`) | **17.80** | **1.34** | **0** |
+| Kalman `blend=0.05 gate_v=2 ang_accel=100` | 18.39 | 0.99 | 0 |
+
+The Kalman filter's parameters were set on live test 14's poses, not on these takes, so
+this is an independent check: it lowers the miss rate by 3.5 points and the shake by 4x,
+and its jump guard keeps a flipped tracker pose from turning the drawn one. It is now
+the default in `fip.live` and in the bench (`--set filter_class=oneeuro` for the old one).

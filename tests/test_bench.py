@@ -88,6 +88,7 @@ def test_moving_phone_without_lead_lags():
         arrival_ms=10.0,
         step_ms=30.0,
         filter={'max_ahead': 0.0},
+        filter_class='oneeuro',
     )
     steps_lag, ticks_lag = simulate(_sets(times), _StubTracker(pose_at), p_lag)
     m_lag = score_take(steps_lag, ticks_lag, truth, p_lag)
@@ -102,6 +103,7 @@ def test_moving_phone_without_lead_lags():
         arrival_ms=10.0,
         step_ms=30.0,
         filter={'min_cutoff': 1e3, 'beta': 0.0},
+        filter_class='oneeuro',
     )
     steps_lead, ticks_lead = simulate(_sets(times), _StubTracker(pose_at), p_lead)
     m_lead = score_take(steps_lead, ticks_lead, truth, p_lead)

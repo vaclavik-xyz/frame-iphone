@@ -83,6 +83,7 @@ def test_build_config_maps_and_validates():
         'tracker.max_rms=0.005',
         'live.lead=0.03',
         'live.hold=0.5',
+        'filter_class=oneeuro',
         'filter.beta=5',
         'display_ms=25',
         'step_ms=30',
@@ -350,10 +351,11 @@ def test_main_refuses_overlapping_model_manifest(tmp_path):
 
 
 def test_filter_class_selects_the_filter_and_its_parameters():
-    ov = bench_cli.parse_overrides(['filter_class=kalman', 'filter.gate_v=2'])
-    params, *_ = bench_cli.build_config(ov)
-    assert params.filter_class == 'kalman' and params.filter == {'gate_v': 2}
-    with pytest.raises(ValueError):          # a KalmanPoseFilter parameter on the One Euro filter
-        bench_cli.build_config(bench_cli.parse_overrides(['filter.gate_v=2']))
+    params, *_ = bench_cli.build_config(bench_cli.parse_overrides(['filter.gate_v=2']))
+    assert params.filter_class == 'kalman' and params.filter == {'gate_v': 2}   # live's default
+    params, *_ = bench_cli.build_config(bench_cli.parse_overrides(['filter_class=oneeuro', 'filter.beta=5']))
+    assert params.filter_class == 'oneeuro'
+    with pytest.raises(ValueError):          # a One Euro parameter on the Kalman filter
+        bench_cli.build_config(bench_cli.parse_overrides(['filter.beta=5']))
     with pytest.raises(ValueError):
         bench_cli.build_config(bench_cli.parse_overrides(['filter_class=nope']))

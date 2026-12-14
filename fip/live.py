@@ -146,7 +146,7 @@ class Live:
             from .sharedtex import SharedTexture
             self.tex = SharedTexture(self.ov, self.handle)
         self.heads = PoseHistory(keep_s=10.0)
-        self.filter = make_filter(getattr(a, 'filter_class', 'oneeuro'),
+        self.filter = make_filter(getattr(a, 'filter_class', 'kalman'),
                                   **dict(_filter_kv(kv) for kv in getattr(a, 'filter', None) or []))
         self.lock = threading.Lock()
         self.seen_ns = 0
@@ -419,7 +419,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument('--filter', action='append', metavar='K=V',
                     help='pose filter argument, e.g. --filter d_cutoff=0.7 (tools/filter_sim.py)')
-    ap.add_argument('--filter-class', choices=sorted(FILTERS), default='oneeuro',
+    ap.add_argument('--filter-class', choices=sorted(FILTERS), default='kalman',
                     help='pose filter: One Euro (PoseFilter) or Kalman (KalmanPoseFilter), fip/filter.py')
     ap.add_argument('--lead', type=float, default=0.03, help='draw this far ahead of the last capture (s)')
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')

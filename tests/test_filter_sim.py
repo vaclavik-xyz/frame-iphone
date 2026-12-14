@@ -63,5 +63,5 @@ def test_kalman_on_a_still_phone_shakes_less_than_the_one_euro_default(tmp_path)
 
 def test_live_filter_class_option():
     from fip.live import _arg_parser
-    assert _arg_parser().parse_args([]).filter_class == 'oneeuro'
+    assert _arg_parser().parse_args([]).filter_class == 'kalman'
     assert _arg_parser().parse_args(['--filter-class', 'kalman']).filter_class == 'kalman'

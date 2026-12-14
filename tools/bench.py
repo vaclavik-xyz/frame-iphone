@@ -109,7 +109,7 @@ def build_config(overrides: dict) -> tuple[BenchParams, dict, str | None, bool, 
     filter_ov = overrides.get('filter') or {}
     if not isinstance(filter_ov, dict):
         raise ValueError('filter override must use filter.<field>=VALUE')
-    filter_class = overrides.get('filter_class', 'oneeuro')
+    filter_class = overrides.get('filter_class', 'kalman')
     if filter_class not in _FILTER_FIELDS:
         raise ValueError(f'unknown filter_class {filter_class!r} (one of {", ".join(sorted(_FILTER_FIELDS))})')
     bad_filter = set(filter_ov) - _FILTER_FIELDS[filter_class]

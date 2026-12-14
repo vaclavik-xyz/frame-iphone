@@ -37,7 +37,7 @@ class BenchParams:
     miss_mm: float = 4.0
     moving_mps: float = 0.15
     filter: dict = field(default_factory=dict)
-    filter_class: str = 'oneeuro'          # a fip.filter.FILTERS key
+    filter_class: str = 'kalman'           # a fip.filter.FILTERS key, as fip.live's default
 
 
 @dataclass
