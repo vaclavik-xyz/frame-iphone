@@ -159,8 +159,12 @@ class Live:
                 continue
             net = None
             if self.a.net:
-                from .screen_net import ScreenNet
-                net = ScreenNet(self.a.net)
+                if getattr(self.a, 'corners', None):
+                    from .corner_net import HybridScreenNet
+                    net = HybridScreenNet(self.a.net, self.a.corners)
+                else:
+                    from .screen_net import ScreenNet
+                    net = ScreenNet(self.a.net)
             tracker = PhoneTracker(src.cameras(), net=net, lit=not self.a.no_lit)
             for fs in src.sets():
                 if self.stop:
@@ -343,6 +347,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--dump-lost', help='save camera images here about once a second while the phone is lost')
     ap.add_argument('--head-log', help='every head pose (250 Hz) as poses.jsonl, to refit --time-shift offline')
     ap.add_argument('--net', help='also the screen network (ONNX model), docs/network.md')
+    ap.add_argument('--corners', help='optional CornerNet ONNX model for direct 4-corner refinement')
     ap.add_argument('--no-lit', action='store_true', help='with --net: the network alone, without the lit-quad detector')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")

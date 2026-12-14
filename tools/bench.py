@@ -305,6 +305,7 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument('--step-ms', type=float, default=None,
                     help='fixed tracker step duration in ms for deterministic runs (overrides measured wall time)')
     ap.add_argument('--every', type=int, default=1, help='use every N-th set for quick runs')
+    ap.add_argument('--corners', default=None, help='optional CornerNet ONNX model paired with --set net=...')
     ap.add_argument('--out', help='write JSON results to FILE')
     a = ap.parse_args(argv)
 
@@ -327,8 +328,16 @@ def main(argv: list[str] | None = None) -> dict:
         if manifest is None:
             print(f'warning: no training manifest found for model {net_path}', file=sys.stderr)
         check_manifest(takes, manifest)
-        from fip.screen_net import ScreenNet
-        net = ScreenNet(net_path)
+        if a.corners:
+            c_manifest = load_manifest(a.corners)
+            if c_manifest is None:
+                print(f'warning: no training manifest found for model {a.corners}', file=sys.stderr)
+            check_manifest(takes, c_manifest)
+            from fip.corner_net import HybridScreenNet
+            net = HybridScreenNet(net_path, a.corners)
+        else:
+            from fip.screen_net import ScreenNet
+            net = ScreenNet(net_path)
 
     started = datetime.now(timezone.utc).isoformat(timespec='seconds')
     per_take: dict[str, dict] = {}
