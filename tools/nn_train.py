@@ -224,8 +224,10 @@ def sample(it, rng, train=True, finger_occl: float = 0.0):
     if train:
         if rng.random() < 0.5:
             img, m = img[:, ::-1], m[:, ::-1]
-        k = int(rng.integers(4))
-        img, m = np.rot90(img, k), np.rot90(m, k)
+        ang = float(rng.uniform(0.0, 360.0))
+        M_rot = cv2.getRotationMatrix2D((CROP * 0.5, CROP * 0.5), ang, 1.0)
+        img = cv2.warpAffine(img, M_rot, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        m = cv2.warpAffine(m, M_rot, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         x = img.astype(np.float32) / 255.0
         x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
         if rng.random() < 0.3:

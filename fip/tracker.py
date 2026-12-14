@@ -110,6 +110,7 @@ class PhoneTracker:
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
         self.n = 0
+        self._need_full = False
 
     def close(self):
         if self._pool is not None:
@@ -166,7 +167,7 @@ class PhoneTracker:
             f = fs.frames.get(k)
             if f is None:
                 return k, []
-            roi, kw = None, {}
+            roi, pred_box, kw = None, None, {}
             if pred is not None:
                 uv, depth = cam.project((Pose(pred[:3, :3], pred[:3, 3])).corners(self.size))
                 if (depth > 0.05).all():
@@ -175,7 +176,9 @@ class PhoneTracker:
                     # (dark widgets on a dim screen break it up otherwise) and allow a less
                     # solid patch; the prediction and the stereo check guard against the rest
                     kw = dict(close_px=max(7, int(0.3 * sides.min())), min_solidity=0.8)
-                    lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
+                    p_lo, p_hi = uv.min(axis=0), uv.max(axis=0)
+                    pred_box = (float(p_lo[0]), float(p_lo[1]), float(p_hi[0]), float(p_hi[1]))
+                    lo, hi = p_lo - self.window_px, p_hi + self.window_px
                     roi = (lo[0], lo[1], hi[0], hi[1])
             out: list[Candidate] = []
             if self.lit:
@@ -197,24 +200,34 @@ class PhoneTracker:
                                                        for o in out)]
             cam_net = self._nets.get(k)
             if cam_net is not None:
-                found = cam_net.candidates(f.image, self.masks[k], roi=roi)
-                if roi is not None and not found:
-                    # whole-image fallback when the phone left the predicted window (no periodic
-                    # full-frame stutter while actively tracking inside the window)
-                    found = cam_net.candidates(f.image, self.masks[k])
+                if pred_box is not None and getattr(cam_net, 'accepts_pred_box', False):
+                    found = cam_net.candidates(f.image, self.masks[k], roi=roi, pred_box=pred_box)
+                else:
+                    found = cam_net.candidates(f.image, self.masks[k], roi=roi)
+                if roi is not None and (not found or self._need_full):
+                    # whole-image fallback when the phone left the window or previous step had no pose
+                    more = cam_net.candidates(f.image, self.masks[k])
+                    found += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                     for o in found)]
                 out += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
                                                 for o in out)]
             if pred is None and getattr(self, 'hints', None):
-                for h in self.hints:                   # full size around each hint (a hand)
+                for h in self.hints:                   # search around each hand palm hint
                     box = np.array(h)[None] + 0.15 * np.array([[sx, sy, sz] for sx in (-1, 1)
                                                                for sy in (-1, 1) for sz in (-1, 1)])
                     uv, depth = cam.project(box)
                     if (depth <= 0.05).any():
                         continue
                     lo, hi = uv.min(axis=0), uv.max(axis=0)
-                    extra = find_candidates(f.image, self.masks[k], roi=(lo[0], lo[1], hi[0], hi[1]))
-                    out += [c for c in extra if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
-                                                    for o in out)]
+                    h_roi = (lo[0], lo[1], hi[0], hi[1])
+                    if self.lit:
+                        extra = find_candidates(f.image, self.masks[k], roi=h_roi)
+                        out += [c for c in extra if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
+                                                        for o in out)]
+                    if cam_net is not None:
+                        extra_n = cam_net.candidates(f.image, self.masks[k], roi=h_roi)
+                        out += [c for c in extra_n if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
+                                                          for o in out)]
             return k, out
 
         if self._pool is not None and len(self.cams) > 1:
@@ -247,6 +260,7 @@ class PhoneTracker:
                         res.kind = 'mono'
                         used_flow = True
         if not poses:
+            self._need_full = pred is not None
             if self.flow is not None and self.lost >= 2:
                 self.flow.reset()
             return res
@@ -295,6 +309,7 @@ class PhoneTracker:
             score = self._island(fs, pose) if pose is not best[0] else score
         res.pose, res.chosen, res.island = pose, chosen, score
         self.lost = 0
+        self._need_full = False
         self.posed += 1
         if score >= self.island_score and self.posed % self.island_every == 0:
             for k, cam in self.cams.items():

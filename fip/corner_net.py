@@ -153,6 +153,8 @@ class HybridScreenNet:
             whole_image_fallback=self.whole_image_fallback,
         )
 
+    accepts_pred_box = True
+
     def candidates(
         self,
         img: np.ndarray,
@@ -160,18 +162,32 @@ class HybridScreenNet:
         roi=None,
         coarse: float = 0.25,
         refine: bool = True,
+        pred_box=None,
     ) -> list[Candidate]:
         # Cascade mode: try sharp segmentation + fit_quad first (1.1 px accuracy on clean screens),
         # and fall back to CornerNet only when fingers/occlusions break mask fitting.
-        if roi is not None:
-            if self.cascade:
+        if roi is not None or pred_box is not None:
+            if self.cascade and roi is not None:
                 seg_cands = self.coarse.candidates(img, mask=mask, roi=roi, coarse=coarse, refine=refine)
                 if seg_cands:
                     return seg_cands
-            x0, y0, x1, y1 = (float(v) for v in roi)
+            box = pred_box if pred_box is not None else roi
+            margin = 1.65 if pred_box is not None else 1.15
+            x0, y0, x1, y1 = (float(v) for v in box)
             if x1 - x0 >= 16 and y1 - y0 >= 16:
-                q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.15)
+                q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=margin)
                 if q is not None:
+                    # One recenter pass if crop was off-centre or oversized (e.g. palm hint)
+                    qx0, qy0 = q.min(axis=0)
+                    qx1, qy1 = q.max(axis=0)
+                    q_span = max(float(qx1 - qx0), float(qy1 - qy0), 16.0)
+                    b_span = max(float(x1 - x0), float(y1 - y0), 16.0)
+                    bcx, bcy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    qcx, qcy = 0.5 * (qx0 + qx1), 0.5 * (qy0 + qy1)
+                    if abs(qcx - bcx) > 0.15 * b_span or abs(qcy - bcy) > 0.15 * b_span or q_span < 0.55 * b_span:
+                        q2, _ = self.corners.predict_in_box(img, qx0, qy0, qx1, qy1, margin=1.65)
+                        if q2 is not None:
+                            q = q2
                     return self._finish([q], img, mask, refine)
             return []
 

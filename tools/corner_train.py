@@ -291,32 +291,53 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             q = np.asarray(it['corners'], dtype=np.float32)
             qx0, qy0 = q.min(axis=0)
             qx1, qy1 = q.max(axis=0)
-            # Hard-negative mining: sample up to 6 non-overlapping background boxes and pick
-            # the highest-contrast one (naturally hits monitors, TVs, lamps, frames) half the time.
-            cands_bg = []
-            for _ in range(8):
-                cx = float(rng.uniform(0, w))
-                cy = float(rng.uniform(0, h))
-                tx0, ty0 = int(round(cx - side * 0.5)), int(round(cy - side * 0.5))
-                if tx0 + side < qx0 or tx0 > qx1 or ty0 + side < qy0 or ty0 > qy1:
-                    cands_bg.append((tx0, ty0))
-                    if len(cands_bg) >= 4:
-                        break
-            if cands_bg:
-                if train and rng.random() < 0.5 and len(cands_bg) > 1:
-                    best_bg = max(
-                        cands_bg,
-                        key=lambda b: float(img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].std()
-                                            if img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].size else 0.0),
-                    )
-                    sx0, sy0 = best_bg
+            span_q = max(float(qx1 - qx0), float(qy1 - qy0), 32.0)
+            # 25% of positive-image negatives: half-cut-off partial phone crop (only 1-2 corners inside)
+            # so CornerNet rejects phones clipped by the crop edge instead of hallucinating corners.
+            picked_partial = False
+            if train and rng.random() < 0.25:
+                side = max(64, int(round(span_q * float(rng.uniform(1.1, 1.8)))))
+                edge_dir = int(rng.integers(4))
+                qcx, qcy = 0.5 * (qx0 + qx1), 0.5 * (qy0 + qy1)
+                shift = side * float(rng.uniform(0.38, 0.52))
+                if edge_dir == 0:
+                    sx0, sy0 = int(round(qcx + shift - side * 0.5)), int(round(qcy - side * 0.5))
+                elif edge_dir == 1:
+                    sx0, sy0 = int(round(qcx - shift - side * 0.5)), int(round(qcy - side * 0.5))
+                elif edge_dir == 2:
+                    sx0, sy0 = int(round(qcx - side * 0.5)), int(round(qcy + shift - side * 0.5))
                 else:
-                    sx0, sy0 = cands_bg[0]
-            else:
-                sx0, sy0 = int(rng.integers(0, max(1, w - side))), int(rng.integers(0, max(1, h - side)))
-                # If still overlapping heavily, fall back to positive
-                if not (sx0 + side < qx0 or sx0 > qx1 or sy0 + side < qy0 or sy0 > qy1):
-                    make_neg = False
+                    sx0, sy0 = int(round(qcx - side * 0.5)), int(round(qcy - shift - side * 0.5))
+                inside_cnt = int(((q[:, 0] >= sx0) & (q[:, 0] <= sx0 + side) & (q[:, 1] >= sy0) & (q[:, 1] <= sy0 + side)).sum())
+                if 1 <= inside_cnt <= 2:
+                    picked_partial = True
+            if not picked_partial:
+                # Hard-negative mining: sample up to 6 non-overlapping background boxes and pick
+                # the highest-contrast one (naturally hits monitors, TVs, lamps, frames) half the time.
+                cands_bg = []
+                for _ in range(8):
+                    cx = float(rng.uniform(0, w))
+                    cy = float(rng.uniform(0, h))
+                    tx0, ty0 = int(round(cx - side * 0.5)), int(round(cy - side * 0.5))
+                    if tx0 + side < qx0 or tx0 > qx1 or ty0 + side < qy0 or ty0 > qy1:
+                        cands_bg.append((tx0, ty0))
+                        if len(cands_bg) >= 4:
+                            break
+                if cands_bg:
+                    if train and rng.random() < 0.5 and len(cands_bg) > 1:
+                        best_bg = max(
+                            cands_bg,
+                            key=lambda b: float(img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].std()
+                                                if img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].size else 0.0),
+                        )
+                        sx0, sy0 = best_bg
+                    else:
+                        sx0, sy0 = cands_bg[0]
+                else:
+                    sx0, sy0 = int(rng.integers(0, max(1, w - side))), int(rng.integers(0, max(1, h - side)))
+                    # If still overlapping heavily, fall back to positive
+                    if not (sx0 + side < qx0 or sx0 > qx1 or sy0 + side < qy0 or sy0 > qy1):
+                        make_neg = False
         else:
             # True negative take (room, TV, dual monitors, face-down phone): prefer high-contrast crops
             if train and rng.random() < 0.6:
@@ -343,7 +364,7 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             x = crop.astype(np.float32) / 255.0
         return np.ascontiguousarray(x, np.float32)[None] - 0.5, np.zeros((4, 2), np.float32), 0.0
 
-    # Positive crop centered around the phone with random scale & jitter
+    # Positive crop centered around the phone with full 360-deg rotation, wide margin, and bounded jitter
     q = canonical_quad(it['corners'])
     if train:
         u = rng.random()
@@ -355,29 +376,42 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
         if rng.random() < 0.45:
             img = occlude_fingers(img, q, rng)
 
-    x0, y0 = q.min(axis=0)
-    x1, y1 = q.max(axis=0)
-    span = max(float(x1 - x0), float(y1 - y0), 32.0)
-    margin = float(rng.uniform(1.25, 2.15)) if train else 1.65
+    q_centre = q.mean(axis=0)
+    # Radius of the phone from its centre so arbitrary rotation never clips corners outside the crop
+    radius = float(np.linalg.norm(q - q_centre[None, :], axis=1).max())
+    span = max(2.0 * radius, 32.0)
+    margin = float(rng.uniform(1.25, 2.85)) if train else 1.65
     side = max(64, int(round(span * margin)))
-    cx = 0.5 * (x0 + x1) + (float(rng.uniform(-0.18, 0.18)) * span if train else 0.0)
-    cy = 0.5 * (y0 + y1) + (float(rng.uniform(-0.18, 0.18)) * span if train else 0.0)
-    sx0 = int(round(cx - side * 0.5))
-    sy0 = int(round(cy - side * 0.5))
-
-    crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
-    qn = (q - np.array([sx0, sy0], dtype=np.float32)) / float(side)
+    # Bound centre jitter so all 4 corners remain inside [0.04, 0.96] for any rotation angle
+    max_jit = max(0.0, 0.46 * side - radius)
+    cx = float(q_centre[0]) + (float(rng.uniform(-max_jit, max_jit)) if train else 0.0)
+    cy = float(q_centre[1]) + (float(rng.uniform(-max_jit, max_jit)) if train else 0.0)
 
     if train:
+        # Full 360-degree rotation via oversized square crop (no black corner wedges)
+        angle_deg = float(rng.uniform(0.0, 360.0))
+        side_big = int(np.ceil(side * 1.46))
+        big_px = int(round(CROP_SIZE * 1.46))
+        if (big_px - CROP_SIZE) % 2:
+            big_px += 1
+        bx0 = int(round(cx - side_big * 0.5))
+        by0 = int(round(cy - side_big * 0.5))
+        big_crop = extract_square_crop(img, bx0, by0, side_big, big_px)
+        M_rot = cv2.getRotationMatrix2D((big_px * 0.5, big_px * 0.5), angle_deg, 1.0)
+        rot_big = cv2.warpAffine(big_crop, M_rot, (big_px, big_px), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        off = (big_px - CROP_SIZE) // 2
+        crop = rot_big[off:off + CROP_SIZE, off:off + CROP_SIZE]
+        # Transform corners identically: scale around (cx, cy) and rotate by angle_deg (CCW in image y-down)
+        rad = np.deg2rad(angle_deg)
+        ca, sa = float(np.cos(rad)), float(np.sin(rad))
+        rel = (q - np.array([cx, cy], dtype=np.float32)) / float(side)
+        rx = rel[:, 0] * ca + rel[:, 1] * sa
+        ry = -rel[:, 0] * sa + rel[:, 1] * ca
+        qn = np.stack([rx + 0.5, ry + 0.5], axis=1).astype(np.float32)
+        qn = canonical_quad(qn)
         if rng.random() < 0.5:
             crop = crop[:, ::-1]
             qn[:, 0] = 1.0 - qn[:, 0]
-            qn = canonical_quad(qn)
-        k = int(rng.integers(4))
-        if k:
-            crop = np.rot90(crop, k)
-            for _ in range(k):
-                qn = np.stack([qn[:, 1], 1.0 - qn[:, 0]], axis=1)
             qn = canonical_quad(qn)
         x = crop.astype(np.float32) / 255.0
         x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
@@ -387,6 +421,10 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.3, 1.2))
         x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
     else:
+        sx0 = int(round(cx - side * 0.5))
+        sy0 = int(round(cy - side * 0.5))
+        crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
+        qn = (q - np.array([sx0, sy0], dtype=np.float32)) / float(side)
         x = crop.astype(np.float32) / 255.0
 
     qn = np.clip(qn, 0.0, 1.0).astype(np.float32)
@@ -485,6 +523,8 @@ def main():
     dv = torch.utils.data.DataLoader(CornerDataset(va, False, cache_ram=a.cache_ram), 32, num_workers=2) if va else None
 
     use_bf16 = dev.type == 'cuda' and torch.cuda.is_bf16_supported()
+    best_val = float('inf')
+    best_state = None
     for ep in range(a.epochs):
         t0, tot_l, tot_px, n_b = time.time(), 0.0, 0.0, 0
         for x, qn, pres in dl:
@@ -513,8 +553,15 @@ def main():
         if dv is not None:
             med_px, acc = evaluate(net, dv, dev)
             msg += '  val_med %.2f px  pres_acc %.3f' % (med_px, acc)
+            if acc >= 0.98 and med_px < best_val:
+                best_val = med_px
+                best_state = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
+                msg += ' *'
         print(msg, flush=True)
 
+    if best_state is not None:
+        net.load_state_dict(best_state)
+        print('restored best val_med %.2f px' % best_val, flush=True)
     net.eval().cpu()
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.save(net.state_dict(), os.path.splitext(a.out)[0] + '.pt')

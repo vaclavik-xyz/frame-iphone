@@ -25,12 +25,14 @@ def _alpha(cutoff: float, dt: float) -> float:
 
 class PoseFilter:
     def __init__(self, min_cutoff=1.0, beta=15.0, rot_min_cutoff=0.8, rot_beta=4.0, d_cutoff=2.0,
-                 max_ahead=0.08, reset_after=0.5, depth_scale=0.6, predict_deadband_mps=0.015):
+                 max_ahead=0.15, reset_after=0.5, depth_scale=0.6, predict_deadband_mps=0.030,
+                 rot_deadband_rps=0.06):
         self.min_cutoff, self.beta = min_cutoff, beta
         self.rot_min_cutoff, self.rot_beta = rot_min_cutoff, rot_beta
         self.d_cutoff, self.max_ahead, self.reset_after = d_cutoff, max_ahead, reset_after
         self.depth_scale = float(depth_scale)
         self.predict_deadband_mps = float(predict_deadband_mps)
+        self.rot_deadband_rps = float(rot_deadband_rps)
         self.t: Optional[float] = None
         self.M: Optional[np.ndarray] = None       # filtered 4x4
         self._raw: Optional[np.ndarray] = None    # previous raw 4x4 (unbiased velocity)
@@ -88,5 +90,8 @@ class PoseFilter:
         if speed > self.predict_deadband_mps:
             scale = min(1.0, (speed - self.predict_deadband_mps) / max(self.predict_deadband_mps, 1e-6))
             M[:3, 3] += self.v * (ahead * scale)
-        M[:3, :3] = rodrigues(self.w * ahead) @ M[:3, :3]
+        ang_speed = float(np.linalg.norm(self.w))
+        if ang_speed > self.rot_deadband_rps:
+            r_scale = min(1.0, (ang_speed - self.rot_deadband_rps) / max(self.rot_deadband_rps, 1e-6))
+            M[:3, :3] = rodrigues(self.w * (ahead * r_scale)) @ M[:3, :3]
         return M

@@ -113,8 +113,13 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=12, hub
         if np.linalg.norm(step[:6]) < 1e-8:
             break
     r, _ = residual_and_jac(R, t, s)
-    w = corner_weights(r)
-    rms = np.sqrt(np.mean((w if w is not None else 1.0) * (r ** 2))) * RAY_SIGMA
+    if huber_k is not None and len(points) >= 6:
+        mag = np.linalg.norm(r.reshape(-1, 2), axis=1)
+        worst = int(np.argmax(mag))
+        if mag[worst] > 3.0:
+            keep = np.arange(len(points)) != worst
+            return fit(points[keep], rays[keep], origins[keep], R, t, scale=s, fit_scale=fit_scale, iters=6, huber_k=None)
+    rms = np.sqrt(np.mean(r ** 2)) * RAY_SIGMA
     return R, t, s, float(rms)
 
 

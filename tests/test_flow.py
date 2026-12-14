@@ -6,21 +6,30 @@ import cv2
 import numpy as np
 import pytest
 
-from fip.flow import FlowBridge
+from fip.flow import FLOW_LEVEL, FlowBridge
+from fip.screen_net import NET_LEVEL
 
 
 def _make_textured_phone_scene(h: int = 480, w: int = 640, shift=(0.0, 0.0), angle_deg: float = 0.0,
-                               finger_rect=None):
-    """Render a synthetic phone with home-screen-like icons transformed by (shift, angle_deg)."""
+                               finger_rect=None, scroll_y: int = 0):
+    """Render a synthetic phone with outer body bezel + scrolling home-screen icons."""
     base = np.full((h, w), 35, dtype=np.uint8)
     corners = np.array([[220, 120], [340, 120], [340, 360], [220, 360]], dtype=np.float32)
-    # Draw phone outline + grid of icons inside
+    # Outer phone titanium body/bezel + side buttons (high-contrast bezel texture)
+    body = np.array([[210, 110], [350, 110], [350, 370], [210, 370]], dtype=np.int32)
+    cv2.fillPoly(base, [body], 95)
+    cv2.rectangle(base, (206, 155), (210, 185), 160, -1)  # volume up
+    cv2.rectangle(base, (206, 195), (210, 225), 160, -1)  # volume down
+    cv2.rectangle(base, (350, 175), (354, 215), 160, -1)  # power button
+    # Draw display outline + grid of icons inside (scrolled by scroll_y)
     cv2.fillPoly(base, [corners.astype(np.int32)], 180)
-    for r in range(5):
+    for r in range(-2, 7):
         for c in range(3):
             x0 = 232 + c * 36
-            y0 = 140 + r * 40
-            cv2.rectangle(base, (x0, y0), (x0 + 24, y0 + 24), int(60 + ((r * 3 + c) % 4) * 35), -1)
+            y0 = 140 + r * 40 + scroll_y
+            y1 = y0 + 24
+            if y1 > 124 and y0 < 356:
+                cv2.rectangle(base, (x0, max(124, y0)), (x0 + 24, min(356, y1)), int(60 + ((r * 3 + c) % 4) * 35), -1)
     # Apply rigid warp around image center
     M = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), angle_deg, 1.0)
     M[0, 2] += shift[0]
@@ -87,3 +96,22 @@ def test_flow_bridge_respects_max_streak_and_gap():
     fb.update(1_090_000_000, {'slam_left': img1}, {'slam_left': c0}, is_flow=True)
     assert fb.streak == 2
     assert fb.predict(1_120_000_000, {'slam_left': img1}, {'slam_left': mask}) == {}
+
+
+def test_flow_bridge_ignores_scrolling_screen_content_and_uses_flow_level():
+    img0, c0 = _make_textured_phone_scene(scroll_y=0)
+    mask = np.full(img0.shape, 255, dtype=np.uint8)
+    fb = FlowBridge(max_streak=8)
+    fb.update(1_000_000_000, {'slam_left': img0}, {'slam_left': c0})
+    cur_c = c0
+    for step in range(1, 9):
+        img_k, _ = _make_textured_phone_scene(scroll_y=step * 6)   # 6 px/frame scrolling UI while phone is still
+        cands = fb.predict(1_000_000_000 + step * 33_000_000, {'slam_left': img_k}, {'slam_left': mask})
+        assert 'slam_left' in cands and len(cands['slam_left']) == 1
+        cand = cands['slam_left'][0]
+        assert cand.level == FLOW_LEVEL and cand.level != NET_LEVEL
+        cur_c = cand.corners
+        fb.update(1_000_000_000 + step * 33_000_000, {'slam_left': img_k}, {'slam_left': cur_c}, is_flow=True)
+    # After 8 frames of 6 px/frame scrolling (48 px total UI motion), phone center must not drift
+    drift = float(np.linalg.norm(cur_c.mean(axis=0) - c0.mean(axis=0)))
+    assert drift < 2.0, f'FlowBridge drifted with scrolling content: {drift:.2f} px'
