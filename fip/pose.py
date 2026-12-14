@@ -56,8 +56,10 @@ def _tangent(u):
     return np.stack([e1, e2], axis=1)
 
 
-def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=10):
+def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=12, huber_k: float | None = None):
     """points (N,3) model corners; rays (N,3) unit, head frame; origins (N,3) camera centres.
+    When huber_k is set (in units of RAY_SIGMA, e.g. 2.5 for stereo), uses IRLS Huber weights
+    per corner so 1-2 finger-occluded corners do not drag the 3D pose or inflate rms_rad.
     Returns (R, t, scale, rms rad)."""
     T = _tangent(rays)
     R, t, s = R0.copy(), np.asarray(t0, float).copy(), float(scale)
@@ -67,6 +69,13 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=10):
         p = (s * points) @ R.T + t - origins
         v = p / np.linalg.norm(p, axis=1, keepdims=True)
         return np.einsum('nij,nj->ni', T, v).ravel() / RAY_SIGMA
+
+    def corner_weights(r):
+        if huber_k is None:
+            return None
+        mag = np.linalg.norm(r.reshape(-1, 2), axis=1)
+        w = np.where(mag > huber_k, huber_k / np.maximum(mag, 1e-12), 1.0)
+        return np.repeat(w, 2)
 
     for _ in range(iters):
         r0 = residual(R, t, s)
@@ -83,7 +92,12 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=10):
                 J[:, k] = (residual(R, t + d, s) - r0) / h
             else:
                 J[:, k] = (residual(R, t, s + h) - r0) / h
-        step = np.linalg.lstsq(J, -r0, rcond=None)[0]
+        w = corner_weights(r0)
+        if w is not None:
+            sw = np.sqrt(w)
+            step = np.linalg.lstsq(J * sw[:, None], -(r0 * sw), rcond=None)[0]
+        else:
+            step = np.linalg.lstsq(J, -r0, rcond=None)[0]
         R = rodrigues(step[:3]) @ R
         t = t + step[3:6]
         if fit_scale:
@@ -91,7 +105,9 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=10):
         if np.linalg.norm(step[:6]) < 1e-8:
             break
     r = residual(R, t, s)
-    return R, t, s, float(np.sqrt(np.mean(r ** 2)) * RAY_SIGMA)
+    w = corner_weights(r)
+    rms = np.sqrt(np.mean((w if w is not None else 1.0) * (r ** 2))) * RAY_SIGMA
+    return R, t, s, float(rms)
 
 
 def _kabsch(A, B):
@@ -132,7 +148,7 @@ def stereo_pose(camA: Camera, cornersA: np.ndarray, camB: Camera, cornersB: np.n
             misses.append(miss)
         if len(X) < 4:
             continue
-        m = float(np.mean(misses))
+        m = float(np.mean(sorted(misses)[:3]))
         if best is None or m < best[0]:
             best = (m, shift, np.array(X))
     if best is None:
@@ -153,7 +169,7 @@ def stereo_pose(camA: Camera, cornersA: np.ndarray, camB: Camera, cornersB: np.n
         org = np.concatenate([np.repeat(camA.origin[None], 4, 0), np.repeat(camB.origin[None], 4, 0)])
         s0 = float(np.mean(np.linalg.norm(Xs - np.roll(Xs, -1, axis=0), axis=1)) /
                    np.mean(np.linalg.norm(model - np.roll(model, -1, axis=0), axis=1)))
-        Rf, tf, sf, rms = fit(pts, rays, org, R, t, scale=s0, fit_scale=fit_scale)
+        Rf, tf, sf, rms = fit(pts, rays, org, R, t, scale=s0, fit_scale=fit_scale, huber_k=2.5)
         cand.append(Pose(Rf, tf, sf, rms, 2))
     if not cand:
         return None

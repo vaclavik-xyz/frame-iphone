@@ -76,3 +76,28 @@ def test_model_size_and_flip():
     assert np.allclose(np.linalg.norm(c[1] - c[0]), DEFAULT_SIZE[0])
     p = phone_truth()
     assert np.allclose(sorted(map(tuple, p.flipped().corners())), sorted(map(tuple, p.corners())))
+
+
+def test_stereo_pose_resists_finger_occluded_corner():
+    L, R = head_cams()
+    truth = phone_truth()
+    rng = np.random.default_rng(7)
+    cL = observe(L, truth, rng, noise=0.2)
+    cR = observe(R, truth, rng, noise=0.2)
+    # Simulate a thumb pushing one corner in the left camera by 12 px
+    cL_occ = cL.copy()
+    cL_occ[0] += np.array([10.0, -7.0])
+    p = stereo_pose(L, cL_occ, R, cR)
+    assert p is not None
+    assert close(p, truth, mm=6.0, deg=1.5), (np.linalg.norm(p.t - truth.t) * 1000, p.rms_rad)
+    assert p.rms_rad < 0.004
+
+
+def test_stereo_pose_still_rejects_corrupted_pair():
+    L, R = head_cams()
+    truth = phone_truth()
+    rng = np.random.default_rng(8)
+    cL = observe(L, truth, rng, noise=0.2) + rng.normal(0, 12.0, (4, 2))
+    cR = observe(R, truth, rng, noise=0.2) + rng.normal(0, 12.0, (4, 2))
+    p = stereo_pose(L, cL, R, cR)
+    assert p is None or p.rms_rad > 0.004
