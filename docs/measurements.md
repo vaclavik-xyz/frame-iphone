@@ -265,10 +265,13 @@ err and shake in mm, median / p90:
 | Kalman, isotropic (`depth_sigma=0.0006 spin_sigma=1.5`) | 4.12 / 11.01 | 0.04 / 1.73 | 1.88 / 9.58 | 0.02 / 0.74 |
 | Kalman, `mono_scale=1` | 3.97 / 10.82 | 0.04 / 1.50 | 1.85 / 9.69 | 0.02 / 0.68 |
 
-The Kalman default is the one variant with less shake than the best One Euro setting and
-a lower p90 error than the One Euro default on both logs. The velocity gate and the blend
-do most of it; the anisotropic noise and the mono weight help on t13 (many mono poses, a
-noisier session) and hardly on t14. A Kalman filter without either keeps the One Euro
+Against the setting that was the best One Euro one before this (`d_cutoff=0.7
+max_ahead=0.05 rot_beta=1`, shake p90 3.33 / 1.81), the Kalman default shakes less and has
+a lower p90 error than the One Euro default (12.75 / 9.99) on both logs; no One Euro row
+does both. The least shake overall is that One Euro setting with the blend (1.00 / 0.43),
+at the highest p90 error (15.23 / 14.12). The velocity gate and the blend do most of the
+Kalman filter's gain; the anisotropic noise and the mono weight lower shake p90 on t13
+(many mono poses, a noisier session: 1.39 against 1.73 and 1.50) and hardly change t14. A Kalman filter without either keeps the One Euro
 filter's trade-off: with a fixed process noise it smooths less at rest (`accel=0.5`, no
 prediction: translation shake p90 4.8 mm against the One Euro filter's 1.6 on t13). A process noise raised with the innovations
 (a manoeuvre detector) lowered p90 error before the blend and the gate were in, and not
