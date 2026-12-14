@@ -49,37 +49,73 @@ def cbr(i: int, o: int) -> nn.Sequential:
 
 
 class CornerNetModel(nn.Module):
-    """Pretrained MobileNetV3-Small -> 64x64 or 128x128 4-corner heatmaps + presence logit."""
+    """Pretrained backbone -> 64x64 or 128x128 4-corner heatmaps + presence logit."""
 
-    def __init__(self, pretrained: bool = True, hi_res: bool = False):
+    def __init__(self, pretrained: bool = True, hi_res: bool = False, backbone: str = 'mbv3_small'):
         super().__init__()
-        from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
-        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
-        feats = mobilenet_v3_small(weights=weights).features
-        c0 = feats[0][0]
-        new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
-        with torch.no_grad():
-            new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
-        feats[0][0] = new_c0
         self.hi_res = bool(hi_res)
-        self.s1 = feats[0:1]   # 1/2, 16 (128x128)
-        self.s2 = feats[1:2]   # 1/4, 16 (64x64)
-        self.s3 = feats[2:4]   # 1/8, 24 (32x32)
-        self.s4 = feats[4:9]   # 1/16, 48 (16x16)
-        self.s5 = feats[9:12]  # 1/32, 96 (8x8)
-        self.u4 = cbr(96 + 48, 48)
-        self.u3 = cbr(48 + 24, 32)
-        self.u2 = cbr(32 + 16, 32)
+        self.backbone_name = backbone
+        if backbone == 'mbv3_small':
+            from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+            weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+            feats = mobilenet_v3_small(weights=weights).features
+            c0 = feats[0][0]
+            new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
+            with torch.no_grad():
+                new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
+            feats[0][0] = new_c0
+            self.s1 = feats[0:1]   # 1/2, 16
+            self.s2 = feats[1:2]   # 1/4, 16
+            self.s3 = feats[2:4]   # 1/8, 24
+            self.s4 = feats[4:9]   # 1/16, 48
+            self.s5 = feats[9:12]  # 1/32, 96
+            chs = (16, 16, 24, 48, 96)
+        elif backbone == 'mbv3_large':
+            from torchvision.models import MobileNet_V3_Large_Weights, mobilenet_v3_large
+            weights = MobileNet_V3_Large_Weights.DEFAULT if pretrained else None
+            feats = mobilenet_v3_large(weights=weights).features
+            c0 = feats[0][0]
+            new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
+            with torch.no_grad():
+                new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
+            feats[0][0] = new_c0
+            self.s1 = feats[0:2]    # 1/2, 16
+            self.s2 = feats[2:4]    # 1/4, 24
+            self.s3 = feats[4:7]    # 1/8, 40
+            self.s4 = feats[7:13]   # 1/16, 112
+            self.s5 = feats[13:16]  # 1/32, 160
+            chs = (16, 24, 40, 112, 160)
+        elif backbone == 'resnet18':
+            from torchvision.models import ResNet18_Weights, resnet18
+            weights = ResNet18_Weights.DEFAULT if pretrained else None
+            m = resnet18(weights=weights)
+            c0 = m.conv1
+            new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
+            with torch.no_grad():
+                new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
+            self.s1 = nn.Sequential(new_c0, m.bn1, m.relu)  # 1/2, 64
+            self.s2 = nn.Sequential(m.maxpool, m.layer1)    # 1/4, 64
+            self.s3 = m.layer2                              # 1/8, 128
+            self.s4 = m.layer3                              # 1/16, 256
+            self.s5 = m.layer4                              # 1/32, 512
+            chs = (64, 64, 128, 256, 512)
+        else:
+            raise ValueError(f'unknown backbone: {backbone}')
+
+        c1, c2, c3, c4, c5 = chs
+        self.u4 = cbr(c5 + c4, 64)
+        self.u3 = cbr(64 + c3, 48)
+        self.u2 = cbr(48 + c2, 32)
         if self.hi_res:
-            self.u1 = cbr(32 + 16, 16)
-            self.hm_head = nn.Conv2d(16, 4, 1)
+            self.u1 = cbr(32 + c1, 24)
+            self.hm_head = nn.Conv2d(24, 4, 1)
         else:
             self.u1 = None
             self.hm_head = nn.Conv2d(32, 4, 1)
         self.pres_head = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
-            nn.Linear(96, 1),
+            nn.Linear(c5, 1),
         )
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -145,9 +181,12 @@ def corner_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
 
 
 def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
-                  neg_prob: float = 0.25) -> tuple[np.ndarray, np.ndarray, float]:
+                  neg_prob: float = 0.25, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
-    img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
+    if jpeg_bytes is not None:
+        img = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_GRAYSCALE)
+    else:
+        img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     h, w = img.shape[:2]
     is_pos = it['corners'] is not None
 
@@ -235,18 +274,23 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
 
 
 class CornerDataset(torch.utils.data.Dataset):
-    def __init__(self, items: list[dict], train: bool, n: int | None = None):
+    def __init__(self, items: list[dict], train: bool, n: int | None = None, cache_ram: bool = False):
         self.items = items
         self.train = train
         self.n = n or len(items)
+        self.cache: list[bytes] | None = None
+        if cache_ram:
+            self.cache = [open(it['path'], 'rb').read() for it in items]
 
     def __len__(self) -> int:
         return self.n
 
     def __getitem__(self, k: int):
         rng = np.random.default_rng(None if self.train else k)
-        it = self.items[rng.integers(len(self.items))] if self.train else self.items[k % len(self.items)]
-        x, qn, pres = sample_corner(it, rng, self.train)
+        idx = int(rng.integers(len(self.items))) if self.train else (k % len(self.items))
+        it = self.items[idx]
+        jb = self.cache[idx] if self.cache is not None else None
+        x, qn, pres = sample_corner(it, rng, self.train, jpeg_bytes=jb)
         return torch.from_numpy(x), torch.from_numpy(qn), torch.tensor(pres, dtype=torch.float32)
 
 
@@ -284,7 +328,9 @@ def main():
     ap.add_argument('--steps', type=int, default=250)
     ap.add_argument('--batch', type=int, default=32)
     ap.add_argument('--lr', type=float, default=1.5e-3)
+    ap.add_argument('--backbone', choices=('mbv3_small', 'mbv3_large', 'resnet18'), default='mbv3_small')
     ap.add_argument('--hi-res', action='store_true', help='output 128x128 heatmaps instead of 64x64')
+    ap.add_argument('--cache-ram', action='store_true', help='preload JPEG bytes into RAM for fast GPU training')
     ap.add_argument('--val', nargs='*', default=[])
     ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET')
     ap.add_argument('--workers', type=int, default=6)
@@ -295,23 +341,27 @@ def main():
     held = lambda it: it['take'] in a.val or it['i'] >= tails.get(it['take'], 1 << 30)  # noqa: E731
     tr = [it for it in items if not held(it)]
     va = [it for it in items if held(it)]
-    print('corner_train: train %d views (%d pos), val %d' % (
-        len(tr), sum(it['corners'] is not None for it in tr), len(va)), flush=True)
+    print('corner_train: train %d views (%d pos), val %d, backbone %s, hi_res %s' % (
+        len(tr), sum(it['corners'] is not None for it in tr), len(va), a.backbone, a.hi_res), flush=True)
 
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
-    net = CornerNetModel(pretrained=True, hi_res=a.hi_res).to(dev)
+    net = CornerNetModel(pretrained=True, hi_res=a.hi_res, backbone=a.backbone).to(dev)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
     dl = torch.utils.data.DataLoader(
-        CornerDataset(tr, True, a.steps * a.batch), a.batch, num_workers=a.workers, persistent_workers=True,
+        CornerDataset(tr, True, a.steps * a.batch, cache_ram=a.cache_ram),
+        a.batch, num_workers=a.workers, persistent_workers=True, pin_memory=(dev.type == 'cuda'),
     )
-    dv = torch.utils.data.DataLoader(CornerDataset(va, False), 32, num_workers=2) if va else None
+    dv = torch.utils.data.DataLoader(CornerDataset(va, False, cache_ram=a.cache_ram), 32, num_workers=2) if va else None
 
+    use_bf16 = dev.type == 'cuda' and torch.cuda.is_bf16_supported()
     for ep in range(a.epochs):
         t0, tot_l, tot_px, n_b = time.time(), 0.0, 0.0, 0
         for x, qn, pres in dl:
-            hm, pr = net(x.to(dev))
-            loss, px = corner_loss(hm, pr, qn.to(dev), pres.to(dev))
+            x_d, qn_d, pr_d = x.to(dev, non_blocking=True), qn.to(dev, non_blocking=True), pres.to(dev, non_blocking=True)
+            with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=use_bf16):
+                hm, pr = net(x_d)
+            loss, px = corner_loss(hm.float(), pr.float(), qn_d, pr_d)
             opt.zero_grad()
             loss.backward()
             opt.step()
