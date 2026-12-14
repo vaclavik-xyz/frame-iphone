@@ -186,7 +186,10 @@ def cmd_audit_manifest(args: argparse.Namespace) -> int:
             for line in f:
                 if line.strip():
                     rec = json.loads(line)
-                    done[rec['file']] = rec
+                    if rec.get('verdict') == 'error':
+                        done.pop(rec['file'], None)   # failed call (tunnel down, timeout): retry it
+                    else:
+                        done[rec['file']] = rec
 
     todo = [
         it for it in items
@@ -273,7 +276,10 @@ def cmd_tag_recording(args: argparse.Namespace) -> int:
             for line in f:
                 if line.strip():
                     rec = json.loads(line)
-                    done[int(rec['i'])] = rec
+                    if 'error' in rec:
+                        done.pop(int(rec['i']), None)   # failed call: retry it
+                    else:
+                        done[int(rec['i'])] = rec
 
     indices = list(range(0, n_sets, args.every))
     if args.max is not None:
@@ -318,6 +324,9 @@ def cmd_tag_recording(args: argparse.Namespace) -> int:
                         print(f'  {k}/{len(frames_jpg)} ({k / max(dt, 1e-3):.1f} img/s)', flush=True)
 
     ordered = [done[i] for i in sorted(done) if 'error' not in done[i]]
+    failed = len(done) - len(ordered)
+    if failed:
+        print(f'tag-recording: {failed} samples failed (retried on the next run)', flush=True)
     vis = [r['i'] for r in ordered if r.get('phone_visible')]
     fing = sum(1 for r in ordered if r.get('fingers_on_screen'))
     dark = sum(1 for r in ordered if r.get('dark_screen'))

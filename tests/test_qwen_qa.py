@@ -77,3 +77,27 @@ def test_audit_manifest_writes_clean_and_resumes(tmp_path):
         rc = qwen_qa.main(['audit-manifest', str(tmp_path), '--workers', '1'])
         assert rc == 0
         assert m2.call_count == 0
+
+
+def test_audit_retries_failed_calls_on_the_next_run(tmp_path, monkeypatch):
+    cv2.imwrite(str(tmp_path / 'a.jpg'), np.full((64, 64), 128, np.uint8))
+    item = {'file': 'a.jpg', 'take': 't', 'i': 0, 'src': 'anchor',
+            'corners': [[10, 10], [50, 10], [50, 50], [10, 50]]}
+    (tmp_path / 'manifest.jsonl').write_text(json.dumps(item) + '\n')
+    calls = []
+
+    def down(*a, **k):
+        calls.append('down')
+        raise OSError('tunnel down')
+
+    def up(*a, **k):
+        calls.append('up')
+        return {'verdict': 'good', 'reason': ''}
+
+    monkeypatch.setattr(qwen_qa, 'call_vision', down)
+    qwen_qa.main(['audit-manifest', str(tmp_path)])
+    monkeypatch.setattr(qwen_qa, 'call_vision', up)
+    qwen_qa.main(['audit-manifest', str(tmp_path)])
+    assert calls == ['down', 'up']
+    last = [json.loads(line) for line in (tmp_path / 'qwen_audit.jsonl').read_text().splitlines()][-1]
+    assert last['verdict'] == 'good'
