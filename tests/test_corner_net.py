@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
 
-from fip.corner_net import CROP_SIZE, CornerNet, dsnt_numpy, extract_square_crop
-from tools.corner_train import CornerNetModel, canonical_quad, corner_loss, dsnt_torch
+# torch and torchvision are in the optional train group (pyproject.toml); the Frame has neither
+torch = pytest.importorskip('torch')
+pytest.importorskip('torchvision')
+
+from fip.corner_net import CROP_SIZE, CornerNet, dsnt_numpy, extract_square_crop  # noqa: E402
+from tools.corner_train import CornerNetModel, canonical_quad, corner_loss, dsnt_torch  # noqa: E402
 
 
 def test_dsnt_numpy_matches_torch_and_locates_peak():
