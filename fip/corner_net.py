@@ -1,0 +1,184 @@
+"""Direct 4-corner keypoint detector (CornerNet) on CPU via OpenCV DNN.
+
+Replaces the full-res segmentation + fit_quad fine pass with a fixed 256x256
+MobileNetV3-Small heatmap regressor that predicts:
+  1. 4 ordered display corners (sub-pixel via 2D spatial soft-argmax / DSNT)
+  2. A presence logit rejecting non-phone regions (TVs, frames, face-down phone)
+
+Because corners are regressed directly from global context rather than fitted to a
+binary mask contour, fingers covering edges or corners do not break detection, and
+the fixed 256x256 input keeps Frame CPU latency constant (~5-6 ms per camera).
+"""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from .detect import Candidate, clockwise, find_edges
+from .screen_net import NET_LEVEL, ScreenNet
+
+CROP_SIZE = 256
+DEFAULT_CORNER_MODEL = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'models', 'corners.onnx',
+)
+
+
+def _square_crop_box(x0: float, y0: float, x1: float, y1: float, img_w: int, img_h: int,
+                     margin: float = 1.65) -> tuple[int, int, int]:
+    """Square crop (cx0, cy0, side) centered on [x0,y0,x1,y1] with margin."""
+    cx = 0.5 * (x0 + x1)
+    cy = 0.5 * (y0 + y1)
+    side = int(round(max(x1 - x0, y1 - y0) * margin))
+    side = max(64, min(side, max(img_w, img_h)))
+    sx0 = int(round(cx - side * 0.5))
+    sy0 = int(round(cy - side * 0.5))
+    return sx0, sy0, side
+
+
+def extract_square_crop(img: np.ndarray, sx0: int, sy0: int, side: int, out_size: int = CROP_SIZE) -> np.ndarray:
+    """Extract a (side x side) square starting at (sx0, sy0) with zero-padding and resize to out_size."""
+    h, w = img.shape[:2]
+    x0, y0 = max(0, sx0), max(0, sy0)
+    x1, y1 = min(w, sx0 + side), min(h, sy0 + side)
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros((out_size, out_size), dtype=np.uint8)
+    patch = img[y0:y1, x0:x1]
+    top, left = y0 - sy0, x0 - sx0
+    bot, right = (sy0 + side) - y1, (sx0 + side) - x1
+    if top > 0 or bot > 0 or left > 0 or right > 0:
+        patch = cv2.copyMakeBorder(patch, top, bot, left, right, cv2.BORDER_CONSTANT, value=0)
+    if patch.shape[0] != out_size or patch.shape[1] != out_size:
+        interp = cv2.INTER_AREA if patch.shape[0] > out_size else cv2.INTER_LINEAR
+        patch = cv2.resize(patch, (out_size, out_size), interpolation=interp)
+    return patch
+
+
+def dsnt_numpy(heatmaps: np.ndarray) -> np.ndarray:
+    """2D spatial soft-argmax on (4, H, W) logits -> (4, 2) normalized [0, 1] (x, y) coords."""
+    k, h, w = heatmaps.shape
+    flat = heatmaps.reshape(k, -1).astype(np.float64)
+    flat = flat - flat.max(axis=1, keepdims=True)
+    probs = np.exp(flat)
+    probs /= probs.sum(axis=1, keepdims=True)
+    probs = probs.reshape(k, h, w)
+    xs = (np.arange(w, dtype=np.float64) + 0.5) / w
+    ys = (np.arange(h, dtype=np.float64) + 0.5) / h
+    cx = (probs.sum(axis=1) * xs[None, :]).sum(axis=1)
+    cy = (probs.sum(axis=2) * ys[None, :]).sum(axis=1)
+    return np.stack([cx, cy], axis=1)
+
+
+class CornerNet:
+    """Fixed 256x256 4-corner regressor (OpenCV DNN ONNX)."""
+
+    def __init__(self, path: str = DEFAULT_CORNER_MODEL, min_conf: float = 0.5):
+        self.net = cv2.dnn.readNetFromONNX(path)
+        self.out_names = self.net.getUnconnectedOutLayersNames()
+        self.min_conf = float(min_conf)
+
+    def predict_crop(self, crop_u8: np.ndarray) -> tuple[np.ndarray, float]:
+        """Run on a 256x256 uint8 crop -> (corners_norm (4,2) in [0,1], presence_prob)."""
+        x = crop_u8.astype(np.float32)[None, None] / 255.0 - 0.5
+        self.net.setInput(x)
+        outs = self.net.forward(self.out_names)
+        hm = None
+        pres = None
+        for o in outs:
+            if o.ndim == 4:
+                hm = o[0]
+            else:
+                pres = float(o.ravel()[0])
+        if hm is None or pres is None:
+            raise RuntimeError(f'unexpected CornerNet outputs: {[o.shape for o in outs]}')
+        prob = float(1.0 / (1.0 + np.exp(-np.clip(pres, -30.0, 30.0))))
+        coords = dsnt_numpy(hm)
+        return coords, prob
+
+    def predict_in_box(self, img: np.ndarray, x0: float, y0: float, x1: float, y1: float,
+                       margin: float = 1.65) -> tuple[Optional[np.ndarray], float]:
+        """Crop around [x0,y0,x1,y1], predict 4 corners in full-image pixel coordinates."""
+        h, w = img.shape[:2]
+        sx0, sy0, side = _square_crop_box(x0, y0, x1, y1, w, h, margin=margin)
+        crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
+        coords_norm, prob = self.predict_crop(crop)
+        if prob < self.min_conf:
+            return None, prob
+        corners = coords_norm * side + np.array([sx0, sy0], dtype=np.float64)
+        return clockwise(corners), prob
+
+
+class HybridScreenNet:
+    """Drop-in replacement for ScreenNet: coarse v4 proposal + CornerNet 4-corner refinement.
+
+    - When tracking with a tight ROI (`roi` given): runs CornerNet directly on the ROI
+      (1 forward pass, ~5-6 ms, skipping coarse segmentation altogether!).
+    - When searching the whole frame (`roi is None`): runs coarse v4 (`scale=0.25`, ~5 ms)
+      to propose bounding boxes (merging nearby blobs so fingers splitting the screen still
+      produce one box), then refines each box with CornerNet.
+    """
+
+    def __init__(
+        self,
+        coarse_path: str,
+        corner_path: str = DEFAULT_CORNER_MODEL,
+        coarse_thresh: float = 0.4,
+        min_area: float = 250.0,
+        min_conf: float = 0.5,
+    ):
+        self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area)
+        self.corners = CornerNet(corner_path, min_conf=min_conf)
+        self.min_area = float(min_area)
+
+    def candidates(
+        self,
+        img: np.ndarray,
+        mask: Optional[np.ndarray] = None,
+        roi=None,
+        coarse: float = 0.25,
+        refine: bool = True,
+    ) -> list[Candidate]:
+        boxes: list[tuple[float, float, float, float]] = []
+        if roi is not None:
+            x0, y0, x1, y1 = (float(v) for v in roi)
+            if x1 - x0 >= 16 and y1 - y0 >= 16:
+                # ROI already has padding around the predicted phone; use tighter margin
+                q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.15)
+                if q is not None:
+                    return self._finish([q], img, mask, refine)
+            return []
+
+        # Whole-image coarse proposal via v4 at 1/4 scale (~5 ms)
+        p = self.coarse.prob(img, coarse)
+        bw = (p >= self.coarse.threshold).astype(np.uint8)
+        # Small morphological close merges screen halves split by a thumb
+        bw = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        cs, _ = cv2.findContours(bw, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_c = self.min_area * coarse * coarse * 0.5
+        for ct in cs:
+            if cv2.contourArea(ct) < min_c:
+                continue
+            bx, by, bw_px, bh_px = cv2.boundingRect(ct)
+            boxes.append((bx / coarse, by / coarse, (bx + bw_px) / coarse, (by + bh_px) / coarse))
+
+        found = []
+        for x0, y0, x1, y1 in boxes:
+            q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.65)
+            if q is not None:
+                found.append(q)
+        return self._finish(found, img, mask, refine)
+
+    @staticmethod
+    def _finish(quads: list[np.ndarray], img: np.ndarray, mask: Optional[np.ndarray], refine: bool) -> list[Candidate]:
+        out: list[Candidate] = []
+        for corners in quads:
+            if refine:
+                edges = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0)
+                if edges is not None:
+                    corners = edges
+            cand = ScreenNet._candidate(img, corners, mask)
+            if cand is not None:
+                out.append(cand)
+        return out

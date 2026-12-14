@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from fip.corner_net import CROP_SIZE, CornerNet, dsnt_numpy, extract_square_crop
+from tools.corner_train import CornerNetModel, canonical_quad, corner_loss, dsnt_torch
+
+
+def test_dsnt_numpy_matches_torch_and_locates_peak():
+    hm = np.full((4, 64, 64), -10.0, dtype=np.float32)
+    targets = [(10, 12), (50, 14), (48, 52), (12, 50)]
+    for k, (x, y) in enumerate(targets):
+        hm[k, y, x] = 10.0
+    c_np = dsnt_numpy(hm)
+    c_th, _ = dsnt_torch(torch.from_numpy(hm)[None])
+    assert np.allclose(c_np, c_th[0].numpy(), atol=1e-5)
+    for k, (x, y) in enumerate(targets):
+        assert c_np[k, 0] == pytest.approx((x + 0.5) / 64, abs=1e-3)
+        assert c_np[k, 1] == pytest.approx((y + 0.5) / 64, abs=1e-3)
+
+
+def test_corner_loss_is_180_degree_invariant():
+    torch.manual_seed(0)
+    hm = torch.randn(2, 4, 64, 64)
+    pres = torch.tensor([[2.0], [1.5]])
+    gt = torch.tensor([
+        [[0.2, 0.2], [0.8, 0.2], [0.8, 0.5], [0.2, 0.5]],
+        [[0.3, 0.1], [0.7, 0.1], [0.7, 0.9], [0.3, 0.9]],
+    ], dtype=torch.float32)
+    gt_pres = torch.ones(2)
+    l0, _ = corner_loss(hm, pres, gt, gt_pres)
+    l1, _ = corner_loss(hm, pres, torch.roll(gt, 2, dims=1), gt_pres)
+    assert float(l0) == pytest.approx(float(l1), rel=1e-5)
+
+
+def test_canonical_quad_puts_long_edges_on_01_and_23():
+    # Vertical rectangle: short top/bottom (100), long sides (200)
+    q = np.array([[100, 100], [200, 100], [200, 300], [100, 300]], dtype=np.float32)
+    c = canonical_quad(q)
+    d01 = np.linalg.norm(c[1] - c[0])
+    d12 = np.linalg.norm(c[2] - c[1])
+    assert d01 == pytest.approx(200.0, abs=1e-3)
+    assert d12 == pytest.approx(100.0, abs=1e-3)
+
+
+def test_corner_net_onnx_roundtrip_matches_pytorch(tmp_path):
+    net = CornerNetModel(pretrained=False).eval()
+    onnx_path = str(tmp_path / 'corners.onnx')
+    dummy = torch.zeros(1, 1, CROP_SIZE, CROP_SIZE)
+    torch.onnx.export(
+        net, dummy, onnx_path,
+        input_names=['image'], output_names=['heatmaps', 'presence'],
+        opset_version=17, dynamo=False,
+    )
+    crop = np.random.default_rng(42).integers(0, 256, (CROP_SIZE, CROP_SIZE), dtype=np.uint8)
+    with torch.no_grad():
+        x = torch.from_numpy(crop.astype(np.float32)[None, None] / 255.0 - 0.5)
+        hm_th, pr_th = net(x)
+        c_th, _ = dsnt_torch(hm_th)
+        p_th = float(torch.sigmoid(pr_th).item())
+    cn = CornerNet(onnx_path)
+    c_cv, p_cv = cn.predict_crop(crop)
+    assert np.allclose(c_cv, c_th[0].numpy(), atol=1e-3)
+    assert p_cv == pytest.approx(p_th, abs=1e-3)
+
+
+def test_extract_square_crop_handles_out_of_bounds_padding():
+    img = np.full((100, 100), 200, dtype=np.uint8)
+    crop = extract_square_crop(img, -20, -20, 100, out_size=100)
+    assert crop.shape == (100, 100)
+    assert crop[0, 0] == 0
+    assert crop[50, 50] == 200

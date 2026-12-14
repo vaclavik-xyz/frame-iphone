@@ -1,0 +1,334 @@
+"""Train the direct 4-corner keypoint regressor (CornerNet) on a development machine.
+
+Uses a pretrained MobileNetV3-Small encoder + lightweight FPN decoder to 1/4 resolution
+(64x64 from fixed 256x256 square crops) with:
+  - 4-channel spatial heatmap + DSNT (2D soft-argmax) for sub-pixel corner coordinates
+  - 1-channel presence logit trained against random background & negative crops
+
+Handles the 180-degree symmetry of unoriented labels (long edges 0->1 and 2->3) via a
+permutation-invariant corner loss: min(L(pred, gt), L(pred, roll(gt, 2))), plus Gaussian
+heatmap supervision on the winning orientation. Includes synthetic finger occlusion over
+display edges/corners so the network learns to complete corners under thumbs.
+
+usage:
+  python tools/corner_train.py DATA... --out models/corners.onnx [--epochs 40]
+                               [--val-tail TAKE:SET ...]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import cv2
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from fip.corner_net import CROP_SIZE, extract_square_crop  # noqa: E402
+from fip.detect import clockwise  # noqa: E402
+from tools.nn_train import darken, load_manifest, mask_of, occlude_fingers  # noqa: E402
+
+
+def canonical_quad(corners: np.ndarray) -> np.ndarray:
+    """Clockwise (4,2) quad with long sides on 0->1 and 2->3."""
+    q = clockwise(np.asarray(corners, dtype=np.float32))
+    d01 = float(np.linalg.norm(q[1] - q[0]))
+    d12 = float(np.linalg.norm(q[2] - q[1]))
+    if d12 > d01:
+        q = np.roll(q, -1, axis=0)
+    return q
+
+
+def cbr(i: int, o: int) -> nn.Sequential:
+    return nn.Sequential(nn.Conv2d(i, o, 3, 1, 1, bias=False), nn.BatchNorm2d(o), nn.ReLU(inplace=True))
+
+
+class CornerNetModel(nn.Module):
+    """Pretrained MobileNetV3-Small -> 64x64 4-corner heatmaps + presence logit (~880 k params)."""
+
+    def __init__(self, pretrained: bool = True):
+        super().__init__()
+        from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+        feats = mobilenet_v3_small(weights=weights).features
+        c0 = feats[0][0]
+        new_c0 = nn.Conv2d(1, c0.out_channels, c0.kernel_size, c0.stride, c0.padding, bias=False)
+        with torch.no_grad():
+            new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
+        feats[0][0] = new_c0
+        self.s1 = feats[0:1]   # 1/2, 16
+        self.s2 = feats[1:2]   # 1/4, 16 (64x64)
+        self.s3 = feats[2:4]   # 1/8, 24 (32x32)
+        self.s4 = feats[4:9]   # 1/16, 48 (16x16)
+        self.s5 = feats[9:12]  # 1/32, 96 (8x8)
+        self.u4 = cbr(96 + 48, 48)
+        self.u3 = cbr(48 + 24, 32)
+        self.u2 = cbr(32 + 16, 32)
+        self.hm_head = nn.Conv2d(32, 4, 1)
+        self.pres_head = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(),
+            nn.Linear(96, 1),
+        )
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        x1 = self.s1(x)
+        x2 = self.s2(x1)
+        x3 = self.s3(x2)
+        x4 = self.s4(x3)
+        x5 = self.s5(x4)
+        up = lambda t: F.interpolate(t, scale_factor=2.0, mode='nearest')  # noqa: E731
+        y = self.u4(torch.cat([up(x5), x4], 1))
+        y = self.u3(torch.cat([up(y), x3], 1))
+        y = self.u2(torch.cat([up(y), x2], 1))
+        hm = self.hm_head(y)          # (B, 4, 64, 64)
+        pres = self.pres_head(x5)     # (B, 1)
+        return hm, pres
+
+
+def dsnt_torch(hm: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Differentiable 2D soft-argmax: (B, 4, H, W) -> (coords (B, 4, 2) in [0,1], probs (B, 4, H, W))."""
+    b, k, h, w = hm.shape
+    probs = F.softmax(hm.reshape(b, k, -1), dim=-1).reshape(b, k, h, w)
+    xs = (torch.arange(w, device=hm.device, dtype=hm.dtype) + 0.5) / w
+    ys = (torch.arange(h, device=hm.device, dtype=hm.dtype) + 0.5) / h
+    cx = (probs.sum(dim=2) * xs.view(1, 1, w)).sum(dim=-1)
+    cy = (probs.sum(dim=3) * ys.view(1, 1, h)).sum(dim=-1)
+    return torch.stack([cx, cy], dim=-1), probs
+
+
+def gaussian_heatmaps(coords: torch.Tensor, h: int, w: int, sigma_px: float = 2.0) -> torch.Tensor:
+    """Normalized 2D Gaussian target heatmaps (B, 4, H, W) for coords in [0, 1]."""
+    ys = (torch.arange(h, device=coords.device, dtype=coords.dtype) + 0.5).view(1, 1, h, 1)
+    xs = (torch.arange(w, device=coords.device, dtype=coords.dtype) + 0.5).view(1, 1, 1, w)
+    gx = coords[..., 0:1].unsqueeze(-1) * w
+    gy = coords[..., 1:2].unsqueeze(-1) * h
+    g = torch.exp(-((xs - gx) ** 2 + (ys - gy) ** 2) / (2.0 * sigma_px * sigma_px))
+    return g / g.sum(dim=(2, 3), keepdim=True).clamp_min(1e-8)
+
+
+def corner_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
+                gt_pres: torch.Tensor) -> tuple[torch.Tensor, float]:
+    """180-degree symmetric Smooth-L1 corner loss + heatmap KL + presence BCE."""
+    bce = F.binary_cross_entropy_with_logits(pres.squeeze(-1), gt_pres)
+    pos = gt_pres > 0.5
+    if not pos.any():
+        return bce, 0.0
+    hm_p = hm[pos]
+    gt_p = gt_corners[pos]
+    gt_p_rot = torch.roll(gt_p, shifts=2, dims=1)
+    pred_c, probs = dsnt_torch(hm_p)
+    l0 = F.smooth_l1_loss(pred_c, gt_p, beta=0.02, reduction='none').mean(dim=(1, 2))
+    l1 = F.smooth_l1_loss(pred_c, gt_p_rot, beta=0.02, reduction='none').mean(dim=(1, 2))
+    choose_rot = l1 < l0
+    best_gt = torch.where(choose_rot.view(-1, 1, 1), gt_p_rot, gt_p)
+    coord_l = torch.minimum(l0, l1).mean()
+    # Heatmap JS/KL regularization keeps peaks sharp
+    tgt_hm = gaussian_heatmaps(best_gt, hm_p.shape[2], hm_p.shape[3], sigma_px=2.0)
+    kl = F.kl_div(probs.clamp_min(1e-8).log(), tgt_hm, reduction='batchmean') / 4.0
+    px_err = float(torch.linalg.norm((pred_c - best_gt) * CROP_SIZE, dim=-1).mean().item())
+    return bce + 25.0 * coord_l + 0.15 * kl, px_err
+
+
+def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
+                  neg_prob: float = 0.25) -> tuple[np.ndarray, np.ndarray, float]:
+    """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
+    img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
+    h, w = img.shape[:2]
+    is_pos = it['corners'] is not None
+
+    # Either a true negative item, or a random background crop far from the phone on positive images
+    make_neg = (not is_pos) or (train and rng.random() < neg_prob)
+    if make_neg:
+        side = int(rng.uniform(120, min(h, w) * 0.65)) if train else 256
+        if is_pos:
+            q = np.asarray(it['corners'], dtype=np.float32)
+            qx0, qy0 = q.min(axis=0)
+            qx1, qy1 = q.max(axis=0)
+            # Try up to 8 random boxes that don't cover the phone
+            sx0, sy0 = 0, 0
+            for _ in range(8):
+                cx = float(rng.uniform(0, w))
+                cy = float(rng.uniform(0, h))
+                tx0, ty0 = int(round(cx - side * 0.5)), int(round(cy - side * 0.5))
+                if tx0 + side < qx0 or tx0 > qx1 or ty0 + side < qy0 or ty0 > qy1:
+                    sx0, sy0 = tx0, ty0
+                    break
+            else:
+                sx0, sy0 = int(rng.integers(0, max(1, w - side))), int(rng.integers(0, max(1, h - side)))
+                # If still overlapping heavily, fall back to positive
+                if not (sx0 + side < qx0 or sx0 > qx1 or sy0 + side < qy0 or sy0 > qy1):
+                    make_neg = False
+        else:
+            sx0 = int(rng.integers(0, max(1, w - side)))
+            sy0 = int(rng.integers(0, max(1, h - side)))
+
+    if make_neg:
+        crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
+        if train:
+            if rng.random() < 0.5:
+                crop = crop[:, ::-1]
+            crop = np.rot90(crop, int(rng.integers(4)))
+            x = crop.astype(np.float32) / 255.0
+            x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
+            x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
+        else:
+            x = crop.astype(np.float32) / 255.0
+        return np.ascontiguousarray(x, np.float32)[None] - 0.5, np.zeros((4, 2), np.float32), 0.0
+
+    # Positive crop centered around the phone with random scale & jitter
+    q = canonical_quad(it['corners'])
+    if train and rng.random() < 0.35:
+        m = mask_of(img.shape, q)
+        img = darken(img, m, rng)
+    if train and rng.random() < 0.40:
+        img = occlude_fingers(img, q, rng)
+
+    x0, y0 = q.min(axis=0)
+    x1, y1 = q.max(axis=0)
+    span = max(float(x1 - x0), float(y1 - y0), 32.0)
+    margin = float(rng.uniform(1.25, 2.15)) if train else 1.65
+    side = max(64, int(round(span * margin)))
+    cx = 0.5 * (x0 + x1) + (float(rng.uniform(-0.18, 0.18)) * span if train else 0.0)
+    cy = 0.5 * (y0 + y1) + (float(rng.uniform(-0.18, 0.18)) * span if train else 0.0)
+    sx0 = int(round(cx - side * 0.5))
+    sy0 = int(round(cy - side * 0.5))
+
+    crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
+    qn = (q - np.array([sx0, sy0], dtype=np.float32)) / float(side)
+
+    if train:
+        if rng.random() < 0.5:
+            crop = crop[:, ::-1]
+            qn[:, 0] = 1.0 - qn[:, 0]
+            qn = canonical_quad(qn)
+        k = int(rng.integers(4))
+        if k:
+            crop = np.rot90(crop, k)
+            for _ in range(k):
+                qn = np.stack([qn[:, 1], 1.0 - qn[:, 0]], axis=1)
+            qn = canonical_quad(qn)
+        x = crop.astype(np.float32) / 255.0
+        x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
+        if rng.random() < 0.3:
+            x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.3, 1.2))
+        x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
+    else:
+        x = crop.astype(np.float32) / 255.0
+
+    qn = np.clip(qn, 0.0, 1.0).astype(np.float32)
+    return np.ascontiguousarray(x, np.float32)[None] - 0.5, qn, 1.0
+
+
+class CornerDataset(torch.utils.data.Dataset):
+    def __init__(self, items: list[dict], train: bool, n: int | None = None):
+        self.items = items
+        self.train = train
+        self.n = n or len(items)
+
+    def __len__(self) -> int:
+        return self.n
+
+    def __getitem__(self, k: int):
+        rng = np.random.default_rng(None if self.train else k)
+        it = self.items[rng.integers(len(self.items))] if self.train else self.items[k % len(self.items)]
+        x, qn, pres = sample_corner(it, rng, self.train)
+        return torch.from_numpy(x), torch.from_numpy(qn), torch.tensor(pres, dtype=torch.float32)
+
+
+def evaluate(net: nn.Module, dl, dev) -> tuple[float, float]:
+    net.eval()
+    errs = []
+    correct = 0
+    total = 0
+    with torch.no_grad():
+        for x, qn, pres in dl:
+            hm, pr = net(x.to(dev))
+            pred_pos = (torch.sigmoid(pr.squeeze(-1)) > 0.5).cpu()
+            gt_pos = pres > 0.5
+            correct += int((pred_pos == gt_pos).sum().item())
+            total += len(pres)
+            if gt_pos.any():
+                pc, _ = dsnt_torch(hm[gt_pos.to(dev)])
+                pc = pc.cpu()
+                g0 = qn[gt_pos]
+                g1 = torch.roll(g0, 2, dims=1)
+                e0 = torch.linalg.norm((pc - g0) * CROP_SIZE, dim=-1).mean(dim=-1)
+                e1 = torch.linalg.norm((pc - g1) * CROP_SIZE, dim=-1).mean(dim=-1)
+                errs.extend(torch.minimum(e0, e1).tolist())
+    net.train()
+    med_px = float(np.median(errs)) if errs else 0.0
+    acc = correct / max(total, 1)
+    return med_px, acc
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('data', nargs='+')
+    ap.add_argument('--out', default='models/corners.onnx')
+    ap.add_argument('--epochs', type=int, default=40)
+    ap.add_argument('--steps', type=int, default=250)
+    ap.add_argument('--batch', type=int, default=32)
+    ap.add_argument('--lr', type=float, default=1.5e-3)
+    ap.add_argument('--val', nargs='*', default=[])
+    ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET')
+    ap.add_argument('--workers', type=int, default=6)
+    a = ap.parse_args()
+
+    items = load_manifest(a.data)
+    tails = {t: int(i) for t, i in (v.rsplit(':', 1) for v in a.val_tail)}
+    held = lambda it: it['take'] in a.val or it['i'] >= tails.get(it['take'], 1 << 30)  # noqa: E731
+    tr = [it for it in items if not held(it)]
+    va = [it for it in items if held(it)]
+    print('corner_train: train %d views (%d pos), val %d' % (
+        len(tr), sum(it['corners'] is not None for it in tr), len(va)), flush=True)
+
+    dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
+    net = CornerNetModel(pretrained=True).to(dev)
+    opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
+    dl = torch.utils.data.DataLoader(
+        CornerDataset(tr, True, a.steps * a.batch), a.batch, num_workers=a.workers, persistent_workers=True,
+    )
+    dv = torch.utils.data.DataLoader(CornerDataset(va, False), 32, num_workers=2) if va else None
+
+    for ep in range(a.epochs):
+        t0, tot_l, tot_px, n_b = time.time(), 0.0, 0.0, 0
+        for x, qn, pres in dl:
+            hm, pr = net(x.to(dev))
+            loss, px = corner_loss(hm, pr, qn.to(dev), pres.to(dev))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            sched.step()
+            tot_l += float(loss.item())
+            tot_px += px
+            n_b += 1
+        msg = 'epoch %d  loss %.4f  tr_err %.2f px  %.0f s' % (ep, tot_l / n_b, tot_px / n_b, time.time() - t0)
+        if dv is not None:
+            med_px, acc = evaluate(net, dv, dev)
+            msg += '  val_med %.2f px  pres_acc %.3f' % (med_px, acc)
+        print(msg, flush=True)
+
+    net.eval().cpu()
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    torch.save(net.state_dict(), os.path.splitext(a.out)[0] + '.pt')
+    torch.onnx.export(
+        net,
+        torch.zeros(1, 1, CROP_SIZE, CROP_SIZE),
+        a.out,
+        input_names=['image'],
+        output_names=['heatmaps', 'presence'],
+        opset_version=17,
+        dynamo=False,
+    )
+    print('wrote', a.out, flush=True)
+
+
+if __name__ == '__main__':
+    main()
