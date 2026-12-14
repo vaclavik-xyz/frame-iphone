@@ -1,0 +1,14 @@
+{
+  "name": "touch",
+  "steps": [
+    {
+      "id": "flash-thumb",
+      "instruction": "Ťukej a kresli prstem na červené terčíky v rozích a po okrajích displeje. Mezi ťukáním lehce nakláněj telefon.",
+      "phone": "flash",
+      "seconds": 60,
+      "record": true,
+      "labels": "flash",
+      "role": "train"
+    }
+  ]
+}
