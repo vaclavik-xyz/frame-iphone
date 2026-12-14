@@ -171,3 +171,20 @@ def test_pool_score():
     # no known-out ticks: false term is 0, no division by zero
     p_pos = pool({'pos': per_take['pos']})
     assert abs(p_pos['score'] - (100.0 * 10 / 200)) < 1e-9
+
+
+def test_shake_and_flips_need_no_truth():
+    from fip.bench import Tick, _shake_and_flips
+    from fip.pose import DEFAULT_SIZE
+    ticks, t = [], 0
+    for i in range(30):                      # smooth glide: no shake
+        M = _world(x=0.001 * i)
+        ticks.append(Tick(t_ns=t, shown=True, drawn=M))
+        t += 11_111_111
+    shakes, flips = _shake_and_flips(ticks, DEFAULT_SIZE)
+    assert len(shakes) == 28 and max(shakes) < 1e-6 and flips == 0
+    turned = _world()
+    turned[:3, :3] = turned[:3, :3] @ np.diag([-1.0, -1.0, 1.0])   # 180 deg about the normal
+    ticks.append(Tick(t_ns=t, shown=True, drawn=turned))
+    shakes, flips = _shake_and_flips(ticks, DEFAULT_SIZE)
+    assert flips == 1 and shakes[-1] > 50.0

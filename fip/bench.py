@@ -14,6 +14,7 @@ import numpy as np
 
 from .filter import PoseFilter
 from .overlay_error import Truth, corner_error_mm, top_correct
+from .pose import model_corners
 from .source import FrameSet
 
 FALSE_WEIGHT = 10.0
@@ -131,6 +132,32 @@ def _percentiles(values: list[float], keys: tuple[tuple[str, float], ...]) -> di
     return {name: float(np.percentile(arr, q)) for name, q in keys}
 
 
+def _shake_and_flips(ticks: Sequence[Tick], size) -> tuple[list[float], int]:
+    """Shake: the drawn corners' second difference over three consecutive shown ticks (mm),
+    the part of the overlay's motion that is not smooth; it needs no truth. Flips: shown
+    ticks whose drawn pose turned more than 90 degrees from the tick before (a phone does
+    not turn over in 11 ms; the top-end choice did)."""
+    pts = model_corners(size)
+    shakes: list[float] = []
+    flips = 0
+    prev: list[tuple[int, np.ndarray, np.ndarray]] = []
+    gap_ns = 25_000_000
+    for tick in ticks:
+        if not (tick.shown and tick.drawn is not None):
+            prev = []
+            continue
+        c = pts @ tick.drawn[:3, :3].T + tick.drawn[:3, 3]
+        if prev and tick.t_ns - prev[-1][0] > gap_ns:
+            prev = []
+        if prev:
+            if float(np.dot(prev[-1][2][:3, 0], tick.drawn[:3, 0])) < 0.0:
+                flips += 1
+        if len(prev) >= 2:
+            shakes.append(float(np.linalg.norm(c - 2 * prev[-1][1] + prev[-2][1], axis=1).mean() * 1000.0))
+        prev = (prev + [(tick.t_ns, c, tick.drawn)])[-2:]
+    return shakes, flips
+
+
 def score_take(
     steps: Sequence[Step],
     ticks: Sequence[Tick],
@@ -152,6 +179,7 @@ def score_take(
     errs: list[float] = []
     errs_moving: list[float] = []
     tops: list[bool] = []
+    shakes, flips = _shake_and_flips(ticks, truth.size)
 
     for tick in ticks:
         t_disp = tick.t_ns + display_ns
@@ -200,6 +228,9 @@ def score_take(
         'err_mm': _percentiles(errs, (('median', 50), ('p90', 90), ('p99', 99))),
         'err_moving_mm': _percentiles(errs_moving, (('median', 50), ('p90', 90), ('p99', 99))),
         'top_correct': (sum(tops) / len(tops)) if tops else None,
+        'shake_mm': _percentiles(shakes, (('median', 50), ('p90', 90), ('p99', 99))),
+        'shake_n': len(shakes),
+        'flips': flips,
         'step_ms': _percentiles(step_times, (('median', 50), ('p90', 90))),
         'latency_ms': _percentiles(latencies, (('median', 50), ('p90', 90))),
         'results': len(steps),
@@ -216,6 +247,11 @@ def pool(per_take: dict[str, dict]) -> dict:
     false_ticks = sum(int(m.get('false_ticks', 0)) for m in per_take.values())
     results = sum(int(m.get('results', 0)) for m in per_take.values())
     posed = sum(int(m.get('posed', 0)) for m in per_take.values())
+
+    shake_n = sum(int(m.get('shake_n') or 0) for m in per_take.values())
+    shake_p90 = (sum(float(m['shake_mm']['p90']) * int(m['shake_n']) for m in per_take.values()
+                     if m.get('shake_n')) / shake_n) if shake_n else None
+    flips = sum(int(m.get('flips') or 0) for m in per_take.values())
 
     miss_rate = (100.0 * misses / ticks_in_view) if ticks_in_view else None
     false_rate = (100.0 * false_ticks / known_out_ticks) if known_out_ticks else None
@@ -236,4 +272,6 @@ def pool(per_take: dict[str, dict]) -> dict:
         'results': results,
         'posed': posed,
         'score': score,
+        'shake_p90_mm': shake_p90,      # per-take p90s weighted by their ticks; not in score
+        'flips': flips,
     }

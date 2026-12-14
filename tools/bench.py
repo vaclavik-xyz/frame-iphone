@@ -280,6 +280,8 @@ def _format_take_line(name: str, m: dict) -> str:
         f"err {_fmt(m['err_mm']['median'], '.2f')}/{_fmt(m['err_mm']['p90'], '.2f')} mm  "
         f"mov {_fmt(m['err_moving_mm']['median'], '.2f')} mm  "
         f"false {m['false_ticks']}/{m['known_out_ticks']}  "
+        f"shake {_fmt(m['shake_mm']['median'], '.2f')}/{_fmt(m['shake_mm']['p90'], '.2f')} mm  "
+        f"flips {m['flips']}  "
         f"step {_fmt(m['step_ms']['median'], '.1f')} ms  "
         f"lat {_fmt(m['latency_ms']['median'], '.1f')} ms  "
         f"hz {_fmt(m.get('set_hz'), '.1f')}  "
@@ -293,6 +295,7 @@ def _format_pooled_line(p: dict) -> str:
         f"miss {_fmt(p.get('miss_rate'), '.2f')}% ({p['misses']}/{p['ticks_in_view']})  "
         f"false {_fmt(p.get('false_rate'), '.2f')}% ({p['false_ticks']}/{p['known_out_ticks']})  "
         f"unshown_no_truth {p['unshown_without_truth']}  "
+        f"shake p90 {_fmt(p.get('shake_p90_mm'), '.2f')} mm  flips {p['flips']}  "
         f"posed {p['posed']}/{p['results']}"
     )
 
