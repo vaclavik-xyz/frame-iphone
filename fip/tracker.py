@@ -24,6 +24,7 @@ not acquired (docs/detection.md).
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -76,7 +77,7 @@ class PhoneTracker:
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
                  island_score=80.0, island_dip=100.0, full_res_every=3,
                  steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
-                 net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True):
+                 net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True, parallel=True):
         """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
         detector's (lit=False: the network's alone), docs/network.md."""
         self.net, self.lit = net, lit
@@ -84,6 +85,13 @@ class PhoneTracker:
         self.flow = FlowBridge() if flow_bridge else None
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
+        can_parallel = parallel and len(self.cams) > 1 and (net is None or hasattr(net, 'clone'))
+        self.parallel = bool(can_parallel)
+        self._nets: dict[str, object] = {}
+        if net is not None:
+            for i, k in enumerate(self.cams):
+                self._nets[k] = net if (i == 0 or not self.parallel) else net.clone()
+        self._pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=len(self.cams)) if self.parallel else None
         self.size = size
         self.max_miss, self.scale_range, self.max_rms = max_miss, scale_range, max_rms
         self.gate_m, self.full_every, self.window_px = gate_m, full_every, window_px
@@ -102,6 +110,14 @@ class PhoneTracker:
         self.prev: Optional[tuple[int, np.ndarray]] = None      # (t, world or head 4x4)
         self.prev2: Optional[tuple[int, np.ndarray]] = None
         self.n = 0
+
+    def close(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
+
+    def __del__(self):
+        self.close()
 
     # ---- prediction (in the world frame when head poses are known, else the head frame)
 
@@ -145,12 +161,11 @@ class PhoneTracker:
             pred = (np.linalg.inv(head) @ pred_w) if head is not None else pred_w
         full = pred is None or self.n % self.full_every == 0
 
-        cands: dict[str, list[Candidate]] = {}
-        for k, cam in self.cams.items():
+        def _detect_cam(k: str) -> tuple[str, list[Candidate]]:
+            cam = self.cams[k]
             f = fs.frames.get(k)
             if f is None:
-                cands[k] = []
-                continue
+                return k, []
             roi, kw = None, {}
             if pred is not None:
                 uv, depth = cam.project((Pose(pred[:3, :3], pred[:3, 3])).corners(self.size))
@@ -162,33 +177,34 @@ class PhoneTracker:
                     kw = dict(close_px=max(7, int(0.3 * sides.min())), min_solidity=0.8)
                     lo, hi = uv.min(axis=0) - self.window_px, uv.max(axis=0) + self.window_px
                     roi = (lo[0], lo[1], hi[0], hi[1])
-            cands[k] = []
+            out: list[Candidate] = []
             if self.lit:
                 if roi is None:
                     # whole image: at half size, except every full_res_every-th set while nothing is
                     # tracked (a phone lying ~0.7 m away is too small at half size, docs/detection.md)
                     lost_turn = pred is None and self.lost % self.full_res_every == self.full_res_every - 1
                     kw['downscale'] = 1 if lost_turn else 2
-                    cands[k] = find_candidates(f.image, self.masks[k], **kw)
+                    out = find_candidates(f.image, self.masks[k], **kw)
                 else:
-                    cands[k] = find_candidates(f.image, self.masks[k], roi=roi, **kw)
-                    if full or not cands[k]:
+                    out = find_candidates(f.image, self.masks[k], roi=roi, **kw)
+                    if full or not out:
                         # the whole image as well, at half size: something better elsewhere. Added
                         # to the window's candidates, not instead of them: at half size a hand-held
                         # phone broken up by fingers is often missed (every full_every-th set was
                         # lost in the 2026-12-13 in-hand take, docs/detection.md)
                         more = find_candidates(f.image, self.masks[k], downscale=2)
-                        cands[k] += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
-                                                            for o in cands[k])]
-            if self.net is not None:
-                found = self.net.candidates(f.image, self.masks[k], roi=roi)
+                        out += [c for c in more if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                       for o in out)]
+            cam_net = self._nets.get(k)
+            if cam_net is not None:
+                found = cam_net.candidates(f.image, self.masks[k], roi=roi)
                 if roi is not None and (full or not found):
                     # the whole image too, like the lit-quad search: a phone that left the
                     # window (a fast hand, a drifting prediction) is found again at once
-                    found += [c for c in self.net.candidates(f.image, self.masks[k])
+                    found += [c for c in cam_net.candidates(f.image, self.masks[k])
                               if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size) for o in found)]
-                cands[k] += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
-                                                     for o in cands[k])]
+                out += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
+                                                for o in out)]
             if pred is None and getattr(self, 'hints', None):
                 for h in self.hints:                   # full size around each hint (a hand)
                     box = np.array(h)[None] + 0.15 * np.array([[sx, sy, sz] for sx in (-1, 1)
@@ -198,8 +214,14 @@ class PhoneTracker:
                         continue
                     lo, hi = uv.min(axis=0), uv.max(axis=0)
                     extra = find_candidates(f.image, self.masks[k], roi=(lo[0], lo[1], hi[0], hi[1]))
-                    cands[k] += [c for c in extra if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
-                                                         for o in cands[k])]
+                    out += [c for c in extra if all(np.linalg.norm(c.centre - o.centre) > 0.3 * min(c.size, o.size)
+                                                    for o in out)]
+            return k, out
+
+        if self._pool is not None and len(self.cams) > 1:
+            cands = dict(self._pool.map(_detect_cam, list(self.cams.keys())))
+        else:
+            cands = dict(_detect_cam(k) for k in self.cams)
         res.ncand = {k: len(v) for k, v in cands.items()}
 
         used_flow = False

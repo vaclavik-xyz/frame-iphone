@@ -23,8 +23,12 @@ DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__f
 
 class ScreenNet:
     def __init__(self, path: str = DEFAULT_MODEL, threshold: float = 0.5, min_area: float = 250.0):
+        self.path = path
         self.net = cv2.dnn.readNetFromONNX(path)
         self.threshold, self.min_area = threshold, min_area
+
+    def clone(self) -> 'ScreenNet':
+        return ScreenNet(self.path, threshold=self.threshold, min_area=self.min_area)
 
     def prob(self, img: np.ndarray, scale: float = 1.0) -> np.ndarray:
         """Probability of the display per pixel of img resized by scale (that size)."""

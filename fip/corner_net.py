@@ -75,9 +75,13 @@ class CornerNet:
     """Fixed 256x256 4-corner regressor (OpenCV DNN ONNX)."""
 
     def __init__(self, path: str = DEFAULT_CORNER_MODEL, min_conf: float = 0.85):
+        self.path = path
         self.net = cv2.dnn.readNetFromONNX(path)
         self.out_names = self.net.getUnconnectedOutLayersNames()
         self.min_conf = float(min_conf)
+
+    def clone(self) -> 'CornerNet':
+        return CornerNet(self.path, min_conf=self.min_conf)
 
     def predict_crop(self, crop_u8: np.ndarray) -> tuple[np.ndarray, float]:
         """Run on a 256x256 uint8 crop -> (corners_norm (4,2) in [0,1], presence_prob)."""
@@ -130,11 +134,24 @@ class HybridScreenNet:
         cascade: bool = True,
         whole_image_fallback: bool = False,
     ):
+        self.coarse_path = coarse_path
+        self.corner_path = corner_path
         self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area)
         self.corners = CornerNet(corner_path, min_conf=min_conf)
         self.min_area = float(min_area)
         self.cascade = bool(cascade)
         self.whole_image_fallback = bool(whole_image_fallback)
+
+    def clone(self) -> 'HybridScreenNet':
+        return HybridScreenNet(
+            self.coarse_path,
+            self.corner_path,
+            coarse_thresh=self.coarse.threshold,
+            min_area=self.min_area,
+            min_conf=self.corners.min_conf,
+            cascade=self.cascade,
+            whole_image_fallback=self.whole_image_fallback,
+        )
 
     def candidates(
         self,

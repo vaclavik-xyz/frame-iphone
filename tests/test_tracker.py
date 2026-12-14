@@ -271,7 +271,7 @@ def test_a_hint_is_searched_while_lost(monkeypatch):
     assert all(r is None for r in calls)                  # no hint: whole-image searches only
     calls.clear()
     hint = np.array([0.0, -0.12, -0.40])
-    PhoneTracker({c.name: c for c in cams}).step(empty, hints=[hint])
+    PhoneTracker({c.name: c for c in cams}, parallel=False).step(empty, hints=[hint])
     rois = [r for r in calls if r is not None]
     assert len(rois) == 2                                 # one window per camera, around the hint
     for cam, (x0, y0, x1, y1) in zip(cams, rois):
@@ -342,3 +342,44 @@ def test_a_network_pair_is_acquired_without_the_island():
     assert np.linalg.norm(r.pose.t - truth.t) < 0.006
     big = _islandless(cams, truth, head, 0, size=(0.172, 0.083))    # 15% too big: not taken
     assert PhoneTracker({c.name: c for c in cams}, net=AsNet(), lit=False).step(big).pose is None
+
+
+def test_parallel_stereo_matches_serial_and_clones_net():
+    from fip.screen_net import NET_LEVEL
+    cams = head_cams()
+    head = np.eye(4)
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    fs = frameset(cams, truth, head, 0)
+    clones = []
+
+    class CloneableNet:
+        def __init__(self, idx=0):
+            self.idx = idx
+            self.used_by = 0
+
+        def clone(self):
+            c = CloneableNet(len(clones) + 1)
+            clones.append(c)
+            return c
+
+        def candidates(self, img, mask=None, roi=None):
+            self.used_by += 1
+            cs = find_candidates(img, mask, roi=roi)
+            for c in cs:
+                c.level = NET_LEVEL
+            return cs
+
+    net = CloneableNet()
+    tr_par = PhoneTracker({c.name: c for c in cams}, net=net, lit=False, parallel=True)
+    tr_ser = PhoneTracker({c.name: c for c in cams}, net=CloneableNet(), lit=False, parallel=False)
+    try:
+        assert tr_par.parallel and len(clones) == 1
+        r_par = tr_par.step(fs)
+        r_ser = tr_ser.step(fs)
+        assert r_par.kind == 'stereo' and r_ser.kind == 'stereo'
+        assert net.used_by == 1 and clones[0].used_by == 1
+        assert np.allclose(r_par.pose.t, r_ser.pose.t, atol=1e-6)
+        assert angle_deg(r_par.pose.R, r_ser.pose.R) < 1e-4
+    finally:
+        tr_par.close()
+        tr_ser.close()
