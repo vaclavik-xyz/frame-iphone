@@ -32,6 +32,7 @@ import numpy as np
 
 from .camera import Camera
 from .detect import Candidate, find_candidates, find_edges
+from .flow import FlowBridge
 from .geom import angle_deg
 from .identity import island, island_from_edge, rectify
 from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
@@ -75,11 +76,12 @@ class PhoneTracker:
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
                  island_score=80.0, island_dip=100.0, full_res_every=3,
                  steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
-                 net=None, lit=True, net_acquire_rms=0.003):
+                 net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True):
         """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
         detector's (lit=False: the network's alone), docs/network.md."""
         self.net, self.lit = net, lit
         self.net_acquire_rms = net_acquire_rms
+        self.flow = FlowBridge() if flow_bridge else None
         self.cams = {k: cams[k] for k in SIDE if k in cams}
         self.masks = {k: c.lens_mask(85) for k, c in self.cams.items()}
         self.size = size
@@ -200,6 +202,7 @@ class PhoneTracker:
                                                          for o in cands[k])]
         res.ncand = {k: len(v) for k, v in cands.items()}
 
+        used_flow = False
         poses = self._stereo(cands)
         if not poses:
             poses = self._cross(cands, fs)
@@ -209,7 +212,22 @@ class PhoneTracker:
             poses = self._mono(cands, pred)
             if poses:
                 res.kind = 'mono'
+        if not poses and pred is not None and self.flow is not None:
+            cam_imgs = {k: fs.frames[k].image for k in self.cams if k in fs.frames}
+            fc = self.flow.predict(fs.t_ns, cam_imgs, self.masks)
+            if fc:
+                poses = self._stereo(fc)
+                if poses:
+                    res.kind = 'stereo'
+                    used_flow = True
+                else:
+                    poses = self._mono(fc, pred)
+                    if poses:
+                        res.kind = 'mono'
+                        used_flow = True
         if not poses:
+            if self.flow is not None and self.lost >= 2:
+                self.flow.reset()
             return res
 
         near = []
@@ -271,6 +289,11 @@ class PhoneTracker:
         Mw = head @ M if head is not None else M
         res.world = Mw if head is not None else None
         self.prev2, self.prev = self.prev, (fs.t_ns, Mw)
+        if self.flow is not None:
+            cam_imgs = {k: fs.frames[k].image for k in self.cams if k in fs.frames}
+            corners_by_cam = {k: c.corners for k, c in chosen.items() if k in cam_imgs}
+            if corners_by_cam:
+                self.flow.update(fs.t_ns, cam_imgs, corners_by_cam, is_flow=used_flow)
         return res
 
     def _by_net(self, poses):
