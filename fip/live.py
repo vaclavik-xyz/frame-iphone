@@ -379,7 +379,8 @@ class Live:
                 (self.ov.showOverlay if visible else self.ov.hideOverlay)(self.handle)
                 shown = visible
             if self.renderf:
-                self.renderf.write(render_log_line(t, show, M, O) + '\n')
+                # what the wearer sees: a fading overlay is still drawn (tools/live_score.py)
+                self.renderf.write(render_log_line(t, visible, M, O) + '\n')
             if time.monotonic() - last_status > 5.0:
                 last_status = time.monotonic()
                 with self.lock:
