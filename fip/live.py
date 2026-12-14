@@ -313,7 +313,7 @@ class Live:
                     head_w = self.heads.at(t)
                     if head_w is None:
                         with self.heads.lock:
-                            head_w = self.heads.samples[-1][1] if self.heads.samples else None
+                            head_w = self.heads.M[-1] if self.heads.M else None
                     if head_w is not None:
                         M_s = M.copy()
                         dx = self.offset_x + self.a.nudge / 1000.0
