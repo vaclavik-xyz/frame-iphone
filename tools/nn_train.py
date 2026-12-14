@@ -198,7 +198,7 @@ def occlude_fingers(img, corners, rng):
     return out.clip(0, 255).astype(np.uint8)
 
 
-def sample(it, rng, train=True, finger_occl: float = 0.0):
+def sample(it, rng, train=True, finger_occl: float = 0.35):
     img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     m = mask_of(img.shape, it['corners'])
     if train and it['corners'] is not None and rng.random() < 0.33:
@@ -240,7 +240,7 @@ def sample(it, rng, train=True, finger_occl: float = 0.0):
 
 
 class Data(torch.utils.data.Dataset):
-    def __init__(self, items, train, n=None, finger_occl: float = 0.0):
+    def __init__(self, items, train, n=None, finger_occl: float = 0.35):
         self.items, self.train, self.n, self.finger_occl = items, train, n or len(items), finger_occl
 
     def __len__(self):
@@ -281,7 +281,7 @@ def main():
     ap.add_argument('--out', default='models/screen.onnx')
     ap.add_argument('--arch', choices=('unet', 'mobilenetv3'), default='unet')
     ap.add_argument('--lr', type=float, default=None, help='max OneCycleLR (default 2e-3 unet, 1e-3 mobilenetv3)')
-    ap.add_argument('--finger-occl', type=float, default=0.0, help='probability of synthetic finger occlusion')
+    ap.add_argument('--finger-occl', type=float, default=0.35, help='probability of synthetic finger occlusion (v5 and later: 0.35)')
     ap.add_argument('--epochs', type=int, default=40)
     ap.add_argument('--steps', type=int, default=300, help='batches per epoch')
     ap.add_argument('--batch', type=int, default=32)
