@@ -195,8 +195,86 @@ def apply_motion_blur(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return x
 
 
+def synth_screen_ui(img: np.ndarray, q: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Warp a synthetic realistic iPhone UI (dark keyboard, dark app, icon grid, or glare) onto quad q."""
+    # Canonical quad q has long sides 0->1 and 2->3 -> map to (W=256, H=120) landscape canvas
+    W, H = 256, 120
+    ui = np.zeros((H, W), dtype=np.uint8)
+    mode = int(rng.integers(4))
+    if mode == 0:
+        # Dark-mode chat/notes with iOS keyboard on one end (long axis = X)
+        bg = int(rng.integers(12, 42))
+        ui[:] = bg
+        kb_w = int(W * rng.uniform(0.35, 0.45))
+        kb_on_right = bool(rng.integers(2))
+        kx0 = W - kb_w if kb_on_right else 0
+        ui[:, kx0:kx0 + kb_w] = int(rng.integers(30, 58))
+        # Keycaps (4 columns along long axis x 8-10 rows along short axis)
+        cols, rows = 4, int(rng.integers(8, 11))
+        for c in range(cols):
+            for r in range(rows):
+                x0 = kx0 + 4 + c * (kb_w - 8) // cols
+                x1 = kx0 + 2 + (c + 1) * (kb_w - 8) // cols
+                y0 = 4 + r * (H - 8) // rows
+                y1 = 2 + (r + 1) * (H - 8) // rows
+                if x1 > x0 + 2 and y1 > y0 + 2:
+                    ui[y0:y1, x0:x1] = int(rng.integers(75, 135))
+        # Message bubbles / text bars on the other side
+        tx0, tx1 = (8, W - kb_w - 8) if kb_on_right else (kb_w + 8, W - 8)
+        for _ in range(int(rng.integers(3, 7))):
+            bx0 = int(rng.integers(tx0, max(tx0 + 4, tx1 - 24)))
+            bx1 = min(tx1, bx0 + int(rng.integers(18, 55)))
+            by0 = int(rng.integers(6, H - 20))
+            by1 = min(H - 6, by0 + int(rng.integers(10, 26)))
+            ui[by0:by1, bx0:bx1] = int(rng.integers(55, 175))
+    elif mode == 1:
+        # Dark-mode app (list rows / cards + bright text lines)
+        ui[:] = int(rng.integers(8, 34))
+        for x in range(12, W - 18, int(rng.integers(22, 36))):
+            cw = int(rng.integers(14, 24))
+            ui[8:H - 8, x:min(W - 6, x + cw)] = int(rng.integers(35, 78))
+            ui[14:H - 24, x + 3:min(W - 6, x + 7)] = int(rng.integers(130, 220))
+    elif mode == 2:
+        # Home screen icon grid on medium-dark wallpaper
+        ui[:] = int(rng.integers(25, 95))
+        for c in range(6):
+            for r in range(4):
+                x0 = 14 + c * 38
+                y0 = 10 + r * 26
+                if rng.random() < 0.85:
+                    ui[y0:y0 + 18, x0:x0 + 22] = int(rng.integers(70, 235))
+    else:
+        # Mixed light/dark split with dark media/video block
+        ui[:] = int(rng.integers(150, 235))
+        bx0 = int(rng.integers(10, W // 2))
+        bx1 = int(rng.integers(bx0 + 40, W - 8))
+        ui[6:H - 6, bx0:bx1] = int(rng.integers(10, 48))
+
+    # Optional subtle glare gradient across the glass
+    if rng.random() < 0.5:
+        gx = np.linspace(0.0, 1.0, W, dtype=np.float32)[None, :]
+        gy = np.linspace(0.0, 1.0, H, dtype=np.float32)[:, None]
+        ang = float(rng.uniform(0.0, 2.0 * np.pi))
+        glare = np.clip((np.cos(ang) * gx + np.sin(ang) * gy), 0.0, 1.0) * float(rng.uniform(15.0, 55.0))
+        ui = np.clip(ui.astype(np.float32) + glare, 0, 255).astype(np.uint8)
+
+    src = np.array([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]], dtype=np.float32)
+    dst = np.asarray(q, dtype=np.float32)
+    Hmat = cv2.getPerspectiveTransform(src, dst)
+    h, w = img.shape[:2]
+    warped = cv2.warpPerspective(ui, Hmat, (w, h), flags=cv2.INTER_LINEAR)
+    mask = mask_of(img.shape, q)
+    # Slightly erode mask by 1 px so the real bezel/edge transition stays natural
+    mask = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
+    alpha = float(rng.uniform(0.70, 0.95))
+    out = img.copy()
+    sel = mask > 0
+    out[sel] = np.clip((1.0 - alpha) * img[sel].astype(np.float32) + alpha * warped[sel].astype(np.float32), 0, 255).astype(np.uint8)
+    return out
+
+
 def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
-                  neg_prob: float = 0.25, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
+                  neg_prob: float = 0.30, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
     if jpeg_bytes is not None:
         img = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_GRAYSCALE)
@@ -213,23 +291,44 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             q = np.asarray(it['corners'], dtype=np.float32)
             qx0, qy0 = q.min(axis=0)
             qx1, qy1 = q.max(axis=0)
-            # Try up to 8 random boxes that don't cover the phone
-            sx0, sy0 = 0, 0
+            # Hard-negative mining: sample up to 6 non-overlapping background boxes and pick
+            # the highest-contrast one (naturally hits monitors, TVs, lamps, frames) half the time.
+            cands_bg = []
             for _ in range(8):
                 cx = float(rng.uniform(0, w))
                 cy = float(rng.uniform(0, h))
                 tx0, ty0 = int(round(cx - side * 0.5)), int(round(cy - side * 0.5))
                 if tx0 + side < qx0 or tx0 > qx1 or ty0 + side < qy0 or ty0 > qy1:
-                    sx0, sy0 = tx0, ty0
-                    break
+                    cands_bg.append((tx0, ty0))
+                    if len(cands_bg) >= 4:
+                        break
+            if cands_bg:
+                if train and rng.random() < 0.5 and len(cands_bg) > 1:
+                    best_bg = max(
+                        cands_bg,
+                        key=lambda b: float(img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].std()
+                                            if img[max(0, b[1]):min(h, b[1] + side), max(0, b[0]):min(w, b[0] + side)].size else 0.0),
+                    )
+                    sx0, sy0 = best_bg
+                else:
+                    sx0, sy0 = cands_bg[0]
             else:
                 sx0, sy0 = int(rng.integers(0, max(1, w - side))), int(rng.integers(0, max(1, h - side)))
                 # If still overlapping heavily, fall back to positive
                 if not (sx0 + side < qx0 or sx0 > qx1 or sy0 + side < qy0 or sy0 > qy1):
                     make_neg = False
         else:
-            sx0 = int(rng.integers(0, max(1, w - side)))
-            sy0 = int(rng.integers(0, max(1, h - side)))
+            # True negative take (room, TV, dual monitors, face-down phone): prefer high-contrast crops
+            if train and rng.random() < 0.6:
+                cands_bg = [(int(rng.integers(0, max(1, w - side))), int(rng.integers(0, max(1, h - side)))) for _ in range(4)]
+                sx0, sy0 = max(
+                    cands_bg,
+                    key=lambda b: float(img[b[1]:b[1] + side, b[0]:b[0] + side].std()
+                                        if img[b[1]:b[1] + side, b[0]:b[0] + side].size else 0.0),
+                )
+            else:
+                sx0 = int(rng.integers(0, max(1, w - side)))
+                sy0 = int(rng.integers(0, max(1, h - side)))
 
     if make_neg:
         crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
@@ -246,11 +345,15 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
 
     # Positive crop centered around the phone with random scale & jitter
     q = canonical_quad(it['corners'])
-    if train and rng.random() < 0.35:
-        m = mask_of(img.shape, q)
-        img = darken(img, m, rng)
-    if train and rng.random() < 0.40:
-        img = occlude_fingers(img, q, rng)
+    if train:
+        u = rng.random()
+        if u < 0.35:
+            img = synth_screen_ui(img, q, rng)
+        elif u < 0.60:
+            m = mask_of(img.shape, q)
+            img = darken(img, m, rng)
+        if rng.random() < 0.45:
+            img = occlude_fingers(img, q, rng)
 
     x0, y0 = q.min(axis=0)
     x1, y1 = q.max(axis=0)

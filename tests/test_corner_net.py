@@ -72,3 +72,15 @@ def test_extract_square_crop_handles_out_of_bounds_padding():
     assert crop.shape == (100, 100)
     assert crop[0, 0] == 0
     assert crop[50, 50] == 200
+
+
+def test_synth_screen_ui_preserves_exterior_and_alters_screen():
+    from tools.corner_train import synth_screen_ui
+    img = np.full((300, 400), 220, dtype=np.uint8)
+    q = np.array([[100, 90], [300, 90], [300, 190], [100, 190]], dtype=np.float32)
+    rng = np.random.default_rng(123)
+    for _ in range(8):
+        out = synth_screen_ui(img, q, rng)
+        assert out.shape == img.shape and out.dtype == np.uint8
+        assert out[10, 10] == 220
+        assert not np.array_equal(out[110:170, 120:280], img[110:170, 120:280])
