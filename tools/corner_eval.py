@@ -22,7 +22,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fip.corner_net import CROP_SIZE, CornerNet, extract_square_crop  # noqa: E402
-from tools.corner_train import apply_motion_blur, canonical_quad  # noqa: E402
+from tools.corner_train import apply_motion_blur, canonical_quad, synth_screen_ui  # noqa: E402
 from tools.nn_train import load_manifest, occlude_fingers  # noqa: E402
 
 
@@ -59,10 +59,11 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
         crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
         gt_norm = (q - np.array([sx0, sy0], dtype=np.float32)) / float(side)
         gt_px = gt_norm * CROP_SIZE
-        # Synthetic finger occlusion & directional motion blur
+        # Synthetic finger occlusion, directional motion blur, and dark UI/keyboard
         crop_fing = occlude_fingers(crop.copy(), gt_px, rng)
         crop_blur = apply_motion_blur(crop.copy(), rng)
-        pos_cases.append((crop, crop_fing, crop_blur, gt_norm, float(side)))
+        crop_ui = synth_screen_ui(crop.copy(), gt_px, rng)
+        pos_cases.append((crop, crop_fing, crop_blur, crop_ui, gt_norm, float(side)))
         # Also sample one background crop away from the phone
         for _ in range(4):
             ns = int(rng.integers(220, 480))
@@ -76,10 +77,10 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
 
 def eval_model(path: str, pos_cases, neg_crops, min_conf: float = 0.95):
     net = CornerNet(path, min_conf=min_conf)
-    regimes = {k: {'err': [], 'hit': 0} for k in ('clean', 'fingers', 'blur')}
+    regimes = {k: {'err': [], 'hit': 0} for k in ('clean', 'fingers', 'blur', 'dark_ui')}
     t_ms = []
-    for crop, crop_fing, crop_blur, gt_norm, side in pos_cases:
-        for key, im in (('clean', crop), ('fingers', crop_fing), ('blur', crop_blur)):
+    for crop, crop_fing, crop_blur, crop_ui, gt_norm, side in pos_cases:
+        for key, im in (('clean', crop), ('fingers', crop_fing), ('blur', crop_blur), ('dark_ui', crop_ui)):
             t0 = time.perf_counter()
             coords, prob = net.predict_crop(im)
             if key == 'clean':
@@ -116,13 +117,13 @@ def main():
     val_tails = {s.split(':')[0]: int(s.split(':')[1]) for s in args.val_tail}
     pos_cases, neg_crops = build_val_cases(args.data, val_tails)
     print(f'val split: {len(pos_cases)} positive, {len(neg_crops)} negative  (min_conf={args.min_conf})')
-    print(f'{"model":<26} {"clean med/p90 (rec)":<23} {"fingers med/p90 (rec)":<23} {"blur med/p90 (rec)":<23} {"FP":<8} {"ms"}')
+    print(f'{"model":<26} {"clean med/p90 (rec)":<21} {"fingers med/p90 (rec)":<22} {"blur med/p90 (rec)":<21} {"dark_ui med/p90 (rec)":<22} {"FP":<7} {"ms"}')
     for m in args.models:
         r = eval_model(m, pos_cases, neg_crops, min_conf=args.min_conf)
         def fmt(k):
             d = r[k]
             return f"{d['med_px']:.2f}/{d['p90_px']:.2f} ({d['recall']*100:.0f}%)"
-        print(f"{r['model']:<26} {fmt('clean'):<23} {fmt('fingers'):<23} {fmt('blur'):<23} {r['fp']}/{r['n_neg']:<5} {r['mac_ms_med']:.2f}")
+        print(f"{r['model']:<26} {fmt('clean'):<21} {fmt('fingers'):<22} {fmt('blur'):<21} {fmt('dark_ui'):<22} {r['fp']}/{r['n_neg']:<5} {r['mac_ms_med']:.2f}")
 
 
 if __name__ == '__main__':
