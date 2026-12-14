@@ -34,3 +34,34 @@ def test_live_filter_option_reaches_the_pose_filter():
     from fip.live import _arg_parser, _filter_kv
     a = _arg_parser().parse_args(['--filter', 'd_cutoff=0.7', '--filter', 'rot_beta=1'])
     assert dict(_filter_kv(kv) for kv in a.filter) == {'d_cutoff': 0.7, 'rot_beta': 1.0}
+
+
+def test_kalman_class_gets_each_pose_with_its_kind(tmp_path, monkeypatch):
+    from fip import filter as fil
+    p = tmp_path / 'poses.jsonl'
+    _noisy_still_phone(p, n=60)
+    rows = [json.loads(line) for line in open(p)]
+    for i, r in enumerate(rows):
+        r['kind'] = 'mono' if i % 2 else 'stereo'
+    p.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    seen = []
+    orig = fil.KalmanPoseFilter.update
+    monkeypatch.setattr(fil.KalmanPoseFilter, 'update',
+                        lambda self, t, M, kind='stereo': seen.append(kind) or orig(self, t, M, kind=kind))
+    m = filter_sim.simulate(filter_sim.load(str(p)), {'gate_v': 2}, filter_class='kalman')
+    assert m['ticks'] > 0
+    assert seen == ['mono' if i % 2 else 'stereo' for i in range(len(seen))] and len(seen) >= 59
+
+
+def test_kalman_on_a_still_phone_shakes_less_than_the_one_euro_default(tmp_path):
+    p = tmp_path / 'poses.jsonl'
+    _noisy_still_phone(p)
+    res = filter_sim.load(str(p))
+    assert (filter_sim.simulate(res, {}, filter_class='kalman')['shake_p90']
+            < 0.5 * filter_sim.simulate(res, {})['shake_p90'])
+
+
+def test_live_filter_class_option():
+    from fip.live import _arg_parser
+    assert _arg_parser().parse_args([]).filter_class == 'oneeuro'
+    assert _arg_parser().parse_args(['--filter-class', 'kalman']).filter_class == 'kalman'
