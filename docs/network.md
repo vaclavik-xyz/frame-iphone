@@ -83,3 +83,34 @@ shown: a real home screen and real apps over a longer stretch, and the live over
 the network. `models/screen.onnx` is v4 (1.1 MB); its training manifest (`models/screen.json`,
 written after the fact) records the takes and set ranges trained on so `tools/bench.py` can
 refuse overlapping benchmark takes.
+
+### Guided session `20261213-2314-base` and pretrained MobileNetV3-Small (2026-12-14)
+
+A 6-step guided collection session (`frame/collect.sh`, 4506 sets) added 1995 training views
+(`flash-hand`, `flash-thumb`, `flash-landscape`, `flash-desk`) and two new benchmark takes:
+`free-apps` (60 s of real apps with fingers over the display in 86/91 Qwen-tagged samples)
+and `no-phone` (40 s room/TV/face-down phone negative).
+
+Benchmarked on the Frame (`tools/bench.py`, `--set lit=false --set hold=0.8`, 5 takes):
+
+| model | val IoU | pooled score (miss %) | false (`no-phone`) | `free-apps` posed | `real-content` step / lat |
+|---|---|---|---|---|---|
+| v4 (272k U-Net, `models/screen.onnx`) | ~0.90 | **23.92** (23.92%) | 0 / 3600 | **146 / 901** | **34.9 / 45.4 ms** |
+| v5 (272k U-Net + new data + 35% finger occl) | 0.925 | 26.49 (26.49%) | 0 / 3600 | 137 / 901 | 35.4 / 46.3 ms |
+| MobileNetV3-Small U-Net (959k, ImageNet) | **0.950** | 24.08 (24.08%) | 0 / 3600 | 143 / 901 | 53.8 / 66.9 ms |
+
+Measured CPU speed on the Frame (OpenCV 5.1 DNN, 20 runs): `screen_v4` 5.0 ms (256x288) /
+4.5 ms (256x256); `mobilenetv3_unet` 7.6 ms / 6.6 ms; `yolo11n_pose` 29.3 ms (320x320, too
+slow for stereo).
+
+What the benchmark shows:
+- `MobileNetV3-Small` substantially improves raw mask quality (`val IoU` 0.950, `flash`
+  median error 5.47 → 3.76 mm, `posed` 90 → 102) with zero false positives, but full-res
+  fine crops on the Frame add ~19–21 ms of latency per step, hurting moving error (21.6 →
+  27.0 mm) and cancelling the gain in pooled score.
+- All three segmentation models plateau at ~143–146 / 901 posed frames on `free-apps`
+  despite `val IoU` rising from 0.90 to 0.95. Diagnostics on `free-apps` showed v4 sees the
+  phone in 97% of frames at coarse scale, so the bottleneck under fingers is no longer mask
+  segmentation — it is `fit_quad` rejecting finger-indented contours and requiring clean
+  4-sided outlines. Next lever: direct 4-corner keypoint regression (e.g. a fast
+  `MobileNetV3-Small` corner head without `fit_quad`) or occlusion-tolerant quad fitting.
