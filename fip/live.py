@@ -4,7 +4,7 @@ Threads:
 - head: samples the HMD pose from SteamVR at 250 Hz into a PoseHistory (camera frames
   are matched to it by their capture time);
 - tracker: frame sets from the camera source (today ft-camd's ring), PhoneTracker, then
-  the PoseFilter in the world frame;
+  the pose filter (fip/filter.py, ``--filter-class``) in the world frame;
 - AirPlayFrames: the newest mirror frame from UxPlay (frame/airplay.sh);
 - main: about 90 times a second, the filtered pose predicted ``--lead`` seconds ahead goes
   to the overlay, and a new mirror frame becomes its texture.
@@ -33,7 +33,7 @@ from . import factory_calib
 from .bezel import PhoneBezel
 from .display import anchored_offset, overlay_matrix, overlay_width
 from .identity import ISLAND_FROM_TOP_MM
-from .filter import PoseFilter
+from .filter import FILTERS, make_filter
 from .hands import HandFollow, HandsReader
 from .source import PoseHistory
 from .sources.ftcamd import FtCamdSource
@@ -146,7 +146,8 @@ class Live:
             from .sharedtex import SharedTexture
             self.tex = SharedTexture(self.ov, self.handle)
         self.heads = PoseHistory(keep_s=10.0)
-        self.filter = PoseFilter(**dict(_filter_kv(kv) for kv in getattr(a, 'filter', None) or []))
+        self.filter = make_filter(getattr(a, 'filter_class', 'oneeuro'),
+                                  **dict(_filter_kv(kv) for kv in getattr(a, 'filter', None) or []))
         self.lock = threading.Lock()
         self.seen_ns = 0
         self.offset_x = 0.0
@@ -222,7 +223,7 @@ class Live:
                     st['kinds'][r.kind] = st['kinds'].get(r.kind, 0) + 1
                     if r.world is not None:
                         st['posed'] += 1
-                        self.filter.update(r.t_ns / 1e9, r.world)
+                        self.filter.update(r.t_ns / 1e9, r.world, kind=r.kind)
                         self.seen_ns = r.t_ns
                         self.offset_x = anchored_offset(tracker.size[0] * r.pose.scale, r.island_mm,
                                                         self.a.island_from_top)
@@ -417,7 +418,9 @@ def _filter_kv(kv: str) -> tuple[str, float]:
 def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument('--filter', action='append', metavar='K=V',
-                    help='PoseFilter argument, e.g. --filter d_cutoff=0.7 (tools/filter_sim.py)')
+                    help='pose filter argument, e.g. --filter d_cutoff=0.7 (tools/filter_sim.py)')
+    ap.add_argument('--filter-class', choices=sorted(FILTERS), default='oneeuro',
+                    help='pose filter: One Euro (PoseFilter) or Kalman (KalmanPoseFilter), fip/filter.py')
     ap.add_argument('--lead', type=float, default=0.03, help='draw this far ahead of the last capture (s)')
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')
     ap.add_argument('--port', type=int, default=38790, help="frame/airplay.sh's loopback port")

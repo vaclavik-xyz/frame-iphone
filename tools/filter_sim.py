@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay a live session's tracker poses through PoseFilter variants: shake against accuracy.
+"""Replay a live session's tracker poses through pose filter variants: shake against accuracy.
 
 The live overlay's shake is what the filter and the prediction let through of the tracker's
 pose noise. This replays `fip.live --pose-log` (every tracker result, with capture and
@@ -14,7 +14,9 @@ than hold. Two numbers per variant, over the ticks inside densely posed stretche
 - **shake**: corner second difference between consecutive ticks (mm per tick^2), the
   part of the drawn motion that is not smooth.
 
-usage: python tools/filter_sim.py POSES.jsonl [--set rot_beta=1 --set beta=5 ...] [--grid]
+Each pose is fed with its kind (stereo / mono), which KalmanPoseFilter weighs by.
+
+usage: python tools/filter_sim.py POSES.jsonl [--filter-class kalman] [--set rot_beta=1 ...] [--grid]
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fip.filter import PoseFilter  # noqa: E402
+from fip.filter import FILTERS, make_filter  # noqa: E402
 from fip.pose import DEFAULT_SIZE, model_corners  # noqa: E402
 
 TICK_S = 1 / 90
@@ -35,8 +37,8 @@ TICK_S = 1 / 90
 
 def load(path):
     rows = [json.loads(line) for line in open(path) if line.strip()]
-    return [(r['t_ns'] / 1e9, r['t_done_ns'] / 1e9, None if r['world'] is None else np.array(r['world']))
-            for r in rows]
+    return [(r['t_ns'] / 1e9, r['t_done_ns'] / 1e9, None if r['world'] is None else np.array(r['world']),
+             r.get('kind', 'stereo')) for r in rows]
 
 
 def corners_of(M):
@@ -58,8 +60,8 @@ def truth_at(times, posed, sigma):
     return out
 
 
-def simulate(results, params, lead=0.03, hold=0.8, display_ms=20.0, truth_sigma=0.05):
-    f = PoseFilter(**params)
+def simulate(results, params, lead=0.03, hold=0.8, display_ms=20.0, truth_sigma=0.05, filter_class='oneeuro'):
+    f = make_filter(filter_class, **params)
     posed = [r for r in results if r[2] is not None]
     t0, t1 = results[0][1], results[-1][1]
     ticks = np.arange(t0, t1, TICK_S)
@@ -69,9 +71,9 @@ def simulate(results, params, lead=0.03, hold=0.8, display_ms=20.0, truth_sigma=
     drawn = []
     for tk in ticks:
         while k < len(order) and order[k][1] <= tk:
-            tc, _, M = order[k]
+            tc, _, M, kind = order[k]
             if M is not None:
-                f.update(tc, M)
+                f.update(tc, M, kind=kind)
                 last_pose_t = tc
             k += 1
         if last_pose_t is not None and tk - last_pose_t < hold:
@@ -106,11 +108,12 @@ def parse_set(items):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('poses')
-    ap.add_argument('--set', action='append', default=[], metavar='K=V', help='PoseFilter argument')
+    ap.add_argument('--set', action='append', default=[], metavar='K=V', help='pose filter argument')
+    ap.add_argument('--filter-class', choices=sorted(FILTERS), default='oneeuro')
     ap.add_argument('--lead', type=float, default=0.03)
     ap.add_argument('--hold', type=float, default=0.8)
     ap.add_argument('--truth-sigma', type=float, default=0.05, help='s, the truth smoother')
-    ap.add_argument('--grid', action='store_true', help='sweep the rotation and position filter')
+    ap.add_argument('--grid', action='store_true', help='sweep the One Euro rotation and position filter')
     a = ap.parse_args(argv)
     results = load(a.poses)
     base = parse_set(a.set)
@@ -120,7 +123,7 @@ def main(argv=None):
         for rb, rc, b, mc in itertools.product((4.0, 1.0, 0.3), (0.8, 0.4), (15.0, 5.0), (1.0, 0.5)):
             variants.append({**base, 'rot_beta': rb, 'rot_min_cutoff': rc, 'beta': b, 'min_cutoff': mc})
     for p in variants:
-        m = simulate(results, p, lead=a.lead, hold=a.hold, truth_sigma=a.truth_sigma)
+        m = simulate(results, p, lead=a.lead, hold=a.hold, truth_sigma=a.truth_sigma, filter_class=a.filter_class)
         print(json.dumps(p), '-> err %.2f / %.2f mm  shake %.3f / %.3f mm  (%d ticks)' % (
             m['err_med'], m['err_p90'], m['shake_med'], m['shake_p90'], m['ticks']), flush=True)
 
