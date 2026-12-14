@@ -168,5 +168,28 @@ Replacing 4 ordered channels (which suffered a 180° topological branch cut unde
 with a 1-channel 4-peak Gaussian heatmap (`decode_4peaks_numpy`, 3×3 NMS + 5×5 sub-pixel centroid)
 trained with exact 1-step 360° affine warps lifts 45° wrist-tilt recall from 0% to 100% while
 beating `v3-large` in every single regime — even in the 2× faster `mbv3_small` student (`3.07 ms`).
-Frame end-to-end `bench.py` A/B comparison across `v3-large`, `v7-peaks-small`, and `v7-peaks-large`
-is pending until the Frame is back online.
+### On the Frame (2026-12-14 evening, code at 993e1f9)
+
+`tools/bench.py --set lit=false --set live.hold=0.8`, the 7 takes of `bench/takes.json`
+(results in `~/frame-iphone-bench/v7ab/` on the Frame). Pooled miss %; two variants were
+run twice to see the run-to-run noise.
+
+| screen net | corner net (ROI cascade) | pooled miss % | `inhand-desk` miss | `free-apps` posed (2314 / 0118) |
+|---|---|---|---|---|
+| v4 | none | 21.58 | 21.0% | 195 / 662 |
+| v4 | v3-large | 21.60, 21.54 | 20.3%, 19.9% | 497 / 653 |
+| v4 | v7-peaks-small | 21.94 | 21.9% | 504 / 657 |
+| v4 | **v7-peaks-large** | **21.23, 21.27** | **17.0%, 16.9%** | 424 / 662 |
+| v6 | none | 25.75 | 32.4% | 187 / 656 |
+| v6 | v7-peaks-small | 22.76 | 23.0% | 325 / 822 |
+
+0 false shows in every run (no-phone takes, 7200 ticks). Repeats differ by 0.04-0.06
+points, so v7-large's 0.3 points over v3-large is real but small; screen-v6 is worse than
+v4 on its own (the flash take misses 45% against 31%) and is not used.
+
+**Why the corner nets hardly move the score**: the bench has truth only where the lit-quad
+detector's labels are, and on the `free-apps` takes that is 429 and 444 of 5400 render
+ticks (8%), the moments with the screen uncovered. The corner nets roughly double the
+posed sets there (195 to ~500), but those extra poses fall where there is no truth to
+score them. Neither the 45-degree recall of v7 nor finger occlusion is measured by this
+bench; it needs truth for the covered moments (live test, or ground truth from the phone).
