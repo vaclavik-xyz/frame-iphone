@@ -302,6 +302,17 @@ def synth_screen_ui(img: np.ndarray, q: np.ndarray, rng: np.random.Generator) ->
     return out
 
 
+def warp_crop(img: np.ndarray, M_aff: np.ndarray, scale: float) -> np.ndarray:
+    """Warp img into the CROP_SIZE crop. cv2.warpAffine has no INTER_AREA (it silently uses
+    bilinear), so a downscaling warp is low-passed first: inference crops come from
+    cv2.resize(INTER_AREA) (fip.corner_net.extract_square_crop) and must look alike.
+    sigma 0.3/scale approximates the 1/scale-wide area box (std 1/scale/sqrt(12))."""
+    if scale < 1.0:
+        img = cv2.GaussianBlur(img, (0, 0), 0.3 / scale)
+    return cv2.warpAffine(img, M_aff, (CROP_SIZE, CROP_SIZE), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
 def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
                   neg_prob: float = 0.30, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
@@ -423,8 +434,7 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
         M_aff = cv2.getRotationMatrix2D((cx, cy), angle_deg, scale)
         M_aff[0, 2] += CROP_SIZE * 0.5 - cx
         M_aff[1, 2] += CROP_SIZE * 0.5 - cy
-        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
-        crop = cv2.warpAffine(img, M_aff, (CROP_SIZE, CROP_SIZE), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        crop = warp_crop(img, M_aff, scale)
         q_px = q @ M_aff[:, :2].T + M_aff[:, 2]
         qn = (q_px / float(CROP_SIZE)).astype(np.float32)
         qn = canonical_quad(qn)

@@ -103,3 +103,20 @@ def test_decode_4peaks_recovers_subpixel_corners_at_arbitrary_angle():
     assert pred is not None
     err = min(np.linalg.norm((pred - np.roll(gt, s, axis=0)) * 256.0, axis=1).max() for s in range(4))
     assert err < 0.5, f'sub-pixel peak error too large: {err:.3f} px'
+
+
+def test_downscaling_train_warp_looks_like_the_inference_resize():
+    # warpAffine ignores INTER_AREA; without a prefilter a 0.4x crop of noise keeps about
+    # twice the contrast of the cv2.resize(INTER_AREA) crop inference sees.
+    import cv2
+    from fip.corner_net import CROP_SIZE, extract_square_crop
+    from tools.corner_train import warp_crop
+    img = (np.random.default_rng(0).random((700, 700)) * 255).astype(np.uint8)
+    side = 640
+    scale = CROP_SIZE / side
+    M = np.array([[scale, 0.0, 0.0], [0.0, scale, 0.0]])
+    train = warp_crop(img, M, scale).astype(float)
+    infer = extract_square_crop(img, 0, 0, side, CROP_SIZE).astype(float)
+    raw = cv2.warpAffine(img, M, (CROP_SIZE, CROP_SIZE), flags=cv2.INTER_LINEAR).astype(float)
+    assert abs(train.std() / infer.std() - 1.0) < 0.25
+    assert raw.std() / infer.std() > 1.5
