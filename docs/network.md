@@ -114,3 +114,33 @@ What the benchmark shows:
   segmentation — it is `fit_quad` rejecting finger-indented contours and requiring clean
   4-sided outlines. Next lever: direct 4-corner keypoint regression (e.g. a fast
   `MobileNetV3-Small` corner head without `fit_quad`) or occlusion-tolerant quad fitting.
+
+### Direct 4-corner keypoint regressor (`CornerNet`, 2026-12-14)
+
+`fip/corner_net.py` + `tools/corner_train.py` implement a fixed `256x256` crop regressor
+(pretrained MobileNetV3 backbone → 4-channel 64x64 heatmap + DSNT 2D soft-argmax + presence
+logit, trained with a 180°-invariant Smooth-L1 corner loss and 40% synthetic finger occlusion).
+Measured CPU speed on the Frame (OpenCV 5.1 DNN, 20 runs): `mbv3_small` 6.5 ms, `mbv3_large`
+12.3 ms, `resnet18` 70.9 ms (too slow).
+
+A second guided session in front of two monitors (`20261214-0118-base`, 1254 training views +
+held-out `free-apps` and `no-phone` takes) plus a 60 s interactive touch-target session
+(`20261214-013136-touch`, 68 views) brought the training set to 5955 views (5747 positive).
+`CornerNet v3-large` (`mbv3_large`, 80 epochs, batch 64, BF16) was trained on NVIDIA GB10.
+
+In `HybridScreenNet` cascade mode (`cascade=True`, `whole_image_fallback=False`, `min_conf=0.95`),
+`v4` handles clean acquisition and sharp mask fitting, while `CornerNet v3-large` steps in on
+the tracking ROI whenever fingers or occlusions break `fit_quad`.
+
+Benchmarked on the Frame (`tools/bench.py`, `--set lit=false --set hold=0.8`):
+
+| suite / model | pooled score (miss %) | false (`no-phone`) | `free-apps` posed | `real-content` err / mov p90 | `inhand-desk` miss / err |
+|---|---|---|---|---|---|
+| **5 takes:** v4 alone (`models/screen.onnx`) | 23.92 (23.92%) | 0 / 3600 | 146 / 901 | 3.59 / 41.52 mm | 28.1% / 2.79 mm |
+| **5 takes:** v4 + `CornerNet v1` (no cascade, conf 0.5) | 58.88 (31.10%) | 100 / 3600 | 338 / 895 | 5.64 / 42.82 mm | 29.5% / 3.34 mm |
+| **5 takes:** **v4 + `CornerNet v3-large` (ROI cascade, conf 0.95)** | **22.76 (22.76%)** | **0 / 3600** | **253 / 895 (+73%)** | **3.43 / 33.23 mm (-8.3 mm)** | **24.6% / 2.53 mm** |
+| **2 monitor takes:** v4 alone | 15.99 (15.99%) | 0 / 3600 | 485 / 892 (shown 93.7%) | — | — |
+| **2 monitor takes:** **v4 + `CornerNet v3-large` (ROI cascade)** | **14.41 (14.41%)** | **0 / 3600** | **510 / 870 (shown 95.5%)** | — | — |
+
+The ROI cascade beats v4 on every suite while keeping 0/3600 false positives on both room/TV
+and dual-monitor `no-phone` takes (`step_ms` 10.9 ms idle, 28.2–38.7 ms tracking).

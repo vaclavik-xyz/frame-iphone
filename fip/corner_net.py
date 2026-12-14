@@ -124,13 +124,17 @@ class HybridScreenNet:
         self,
         coarse_path: str,
         corner_path: str = DEFAULT_CORNER_MODEL,
-        coarse_thresh: float = 0.4,
+        coarse_thresh: float = 0.5,
         min_area: float = 250.0,
-        min_conf: float = 0.85,
+        min_conf: float = 0.95,
+        cascade: bool = True,
+        whole_image_fallback: bool = False,
     ):
         self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area)
         self.corners = CornerNet(corner_path, min_conf=min_conf)
         self.min_area = float(min_area)
+        self.cascade = bool(cascade)
+        self.whole_image_fallback = bool(whole_image_fallback)
 
     def candidates(
         self,
@@ -140,23 +144,45 @@ class HybridScreenNet:
         coarse: float = 0.25,
         refine: bool = True,
     ) -> list[Candidate]:
-        boxes: list[tuple[float, float, float, float]] = []
+        # Cascade mode: try sharp segmentation + fit_quad first (1.1 px accuracy on clean screens),
+        # and fall back to CornerNet only when fingers/occlusions break mask fitting.
         if roi is not None:
+            if self.cascade:
+                seg_cands = self.coarse.candidates(img, mask=mask, roi=roi, coarse=coarse, refine=refine)
+                if seg_cands:
+                    return seg_cands
             x0, y0, x1, y1 = (float(v) for v in roi)
             if x1 - x0 >= 16 and y1 - y0 >= 16:
-                # ROI already has padding around the predicted phone; use tighter margin
                 q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.15)
                 if q is not None:
                     return self._finish([q], img, mask, refine)
             return []
 
-        # Whole-image coarse proposal via v4 at 1/4 scale (~5 ms)
+        # Whole-image pass: run v4 once at coarse scale (1/4, ~5 ms)
         p = self.coarse.prob(img, coarse)
+        if self.cascade:
+            # First try sharp full-res segmentation quads on any coarse quad
+            seg_found = []
+            for q, _, _, _, _ in self.coarse._quads(p, self.min_area * coarse * coarse):
+                c = q / coarse
+                lo = np.maximum(np.floor(c.min(axis=0) - 24).astype(int), 0)
+                hi = np.minimum(np.ceil(c.max(axis=0) + 24).astype(int), [img.shape[1], img.shape[0]])
+                fine = self.coarse._quads(self.coarse.prob(img[lo[1]:hi[1], lo[0]:hi[0]]), self.min_area)
+                seg_found.append(max(fine, key=lambda f: f[2])[0] + lo if fine else c)
+            if seg_found:
+                seg_cands = self._finish(seg_found, img, mask, refine)
+                if seg_cands:
+                    return seg_cands
+
+        if not self.whole_image_fallback:
+            return []
+
+        # Optional fallback on whole image: morphological close merges screen halves split by a thumb
         bw = (p >= self.coarse.threshold).astype(np.uint8)
-        # Small morphological close merges screen halves split by a thumb
         bw = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
         cs, _ = cv2.findContours(bw, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         min_c = self.min_area * coarse * coarse * 0.5
+        boxes: list[tuple[float, float, float, float]] = []
         for ct in cs:
             if cv2.contourArea(ct) < min_c:
                 continue

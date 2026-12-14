@@ -27,6 +27,16 @@
       "name": "20261213-232218-20261213-2314-base-no-phone",
       "path": "/home/steamos/frame-iphone-rec/20261213-232218-20261213-2314-base-no-phone",
       "role": "negative"
+    },
+    {
+      "name": "20261214-012605-20261214-0118-base-free-apps",
+      "path": "/home/steamos/frame-iphone-rec/20261214-012605-20261214-0118-base-free-apps",
+      "role": "positive"
+    },
+    {
+      "name": "20261214-012727-20261214-0118-base-no-phone",
+      "path": "/home/steamos/frame-iphone-rec/20261214-012727-20261214-0118-base-no-phone",
+      "role": "negative"
     }
   ]
 }

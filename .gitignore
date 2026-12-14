@@ -6,3 +6,5 @@ rec/
 
 assets/*.glb
 out/
+models/corners*.onnx
+models/*.pt

@@ -342,7 +342,9 @@ class Live:
             while self.sys.pollNextEvent(ev):
                 if ev.eventType == openvr.VREvent_Quit:
                     return
-            time.sleep(1 / 90)
+            rem = (1.0 / 90.0) - (now_ns() - t) / 1e9
+            if rem > 0.0005:
+                time.sleep(rem)
 
     def close(self):
         self.stop = True
