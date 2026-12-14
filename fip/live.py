@@ -107,8 +107,18 @@ class Live:
         self.ov = openvr.IVROverlay()
         self.handle = self.ov.createOverlay('frame-iphone.screen', 'iPhone')
         self.ov.setOverlaySortOrder(self.handle, 5)
-        from .sharedtex import SharedTexture
-        self.tex = SharedTexture(self.ov, self.handle)
+        self.sbs = None
+        self.eye_l = None
+        self.eye_r = None
+        self.tex = None
+        if getattr(a, 'model3d', None):
+            from .phone3d.gl_sbs import SteamVRSbsOverlay
+            self.sbs = SteamVRSbsOverlay(self.ov, self.handle, a.model3d)
+            self.eye_l = from34(self.sys.getEyeToHeadTransform(openvr.Eye_Left))
+            self.eye_r = from34(self.sys.getEyeToHeadTransform(openvr.Eye_Right))
+        else:
+            from .sharedtex import SharedTexture
+            self.tex = SharedTexture(self.ov, self.handle)
         self.heads = PoseHistory(keep_s=10.0)
         self.filter = PoseFilter()
         self.lock = threading.Lock()
@@ -261,9 +271,12 @@ class Live:
         landscape = False
         if self.a.test_pattern or self.mirror is None:
             pat = test_pattern()
-            if self.bezel is not None:
-                pat, self.width_m = self.bezel.apply(pat)
-            self.tex.show(pat)
+            if self.sbs is not None:
+                self.sbs.update_screen(pat)
+            else:
+                if self.bezel is not None:
+                    pat, self.width_m = self.bezel.apply(pat)
+                self.tex.show(pat)
         while True:
             t = now_ns()
             if self.mirror is not None and not self.a.test_pattern:
@@ -271,13 +284,16 @@ class Live:
                 if m is not None and m.n != last_frame:
                     last_frame = m.n
                     landscape = m.image.shape[1] > m.image.shape[0]
-                    frame = m.image
-                    if self.bezel is not None:
-                        frame, self.width_m = self.bezel.apply(frame)
-                    else:
-                        self.width_m = None
                     try:
-                        self.tex.show(frame)
+                        if self.sbs is not None:
+                            self.sbs.update_screen(m.image)
+                        else:
+                            frame = m.image
+                            if self.bezel is not None:
+                                frame, self.width_m = self.bezel.apply(frame)
+                            else:
+                                self.width_m = None
+                            self.tex.show(frame)
                     except RuntimeError as e:
                         print('mirror frame not shown: %s' % e, file=sys.stderr)
             with self.lock:
@@ -293,10 +309,21 @@ class Live:
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
             O = None
             if show:
-                O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
-                w_m = self.width_m if self.width_m is not None else overlay_width(landscape)
-                self.ov.setOverlayWidthInMeters(self.handle, w_m)
-                self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(O))
+                if self.sbs is not None:
+                    head_w = self.heads.at(t)
+                    if head_w is None:
+                        with self.heads.lock:
+                            head_w = self.heads.samples[-1][1] if self.heads.samples else None
+                    if head_w is not None:
+                        M_s = M.copy()
+                        dx = self.offset_x + self.a.nudge / 1000.0
+                        M_s[:3, 3] = M_s[:3, 3] + M_s[:3, :3] @ np.array([dx, 0.0, 0.0])
+                        O = self.sbs.submit(M_s, head_w, self.eye_l, self.eye_r, landscape=landscape)
+                else:
+                    O = overlay_matrix(M, landscape, offset_m=(self.offset_x + self.a.nudge / 1000, 0.0))
+                    w_m = self.width_m if self.width_m is not None else overlay_width(landscape)
+                    self.ov.setOverlayWidthInMeters(self.handle, w_m)
+                    self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(O))
             if show != shown:
                 (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
                 shown = show
@@ -322,6 +349,8 @@ class Live:
         try:
             self.ov.hideOverlay(self.handle)
             self.ov.destroyOverlay(self.handle)
+            if self.sbs is not None:
+                self.sbs.close()
         finally:
             self.openvr.shutdown()
 
@@ -333,6 +362,7 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--port', type=int, default=38790, help="frame/airplay.sh's loopback port")
     ap.add_argument('--no-mirror', action='store_true', help='no AirPlay: draw a test card')
     ap.add_argument('--no-bezel', action='store_true', help='draw raw sharp rectangle without iPhone bezel/rounded corners')
+    ap.add_argument('--model3d', help='render a 3D stereo GLB phone model (e.g. assets/iphone_17_pro_max.glb) via EGL/GLES SBS overlay')
     ap.add_argument('--test-pattern', action='store_true',
                     help='draw the test card instead of the mirror (frames are still read)')
     ap.add_argument('--island-from-top', type=float, default=ISLAND_FROM_TOP_MM,

@@ -3,3 +3,6 @@ __pycache__/
 build/
 out/
 rec/
+
+assets/*.glb
+out/
