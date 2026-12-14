@@ -27,9 +27,10 @@ from tools.nn_train import load_manifest, occlude_fingers  # noqa: E402
 
 
 def _corner_err_px(pred_norm: np.ndarray, gt_norm: np.ndarray, side: float) -> float:
-    e0 = np.linalg.norm((pred_norm - gt_norm) * side, axis=1).mean()
-    e1 = np.linalg.norm((pred_norm - np.roll(gt_norm, 2, axis=0)) * side, axis=1).mean()
-    return float(min(e0, e1))
+    return float(min(
+        np.linalg.norm((pred_norm - np.roll(gt_norm, s, axis=0)) * side, axis=1).mean()
+        for s in range(4)
+    ))
 
 
 def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int = 42):
@@ -85,9 +86,12 @@ def eval_model(path: str, pos_cases, neg_crops, min_conf: float = 0.95):
             coords, prob = net.predict_crop(im)
             if key == 'clean':
                 t_ms.append((time.perf_counter() - t0) * 1000.0)
-            if prob >= min_conf:
+            if coords is not None and prob >= min_conf:
                 regimes[key]['hit'] += 1
-            regimes[key]['err'].append(_corner_err_px(coords, gt_norm, side))
+            if coords is not None:
+                regimes[key]['err'].append(_corner_err_px(coords, gt_norm, side))
+            else:
+                regimes[key]['err'].append(side)
     fp = 0
     for im in neg_crops:
         _, prob = net.predict_crop(im)

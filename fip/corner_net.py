@@ -71,6 +71,48 @@ def dsnt_numpy(heatmaps: np.ndarray) -> np.ndarray:
     return np.stack([cx, cy], axis=1)
 
 
+def decode_4peaks_numpy(logit_1ch: np.ndarray, min_peak: float = 0.15, min_dist: float = 4.0) -> Optional[np.ndarray]:
+    """Decode a 1-channel 4-peak corner heatmap (H, W) logits -> (4, 2) normalized [0, 1] coords.
+
+    Completely 360-degree rotation-invariant (no 180-degree channel branch cut). Uses 3x3 NMS
+    followed by a 5x5 local weighted centroid around each of the top-4 peaks for sub-pixel accuracy.
+    """
+    h, w = logit_1ch.shape
+    prob = 1.0 / (1.0 + np.exp(-np.clip(logit_1ch.astype(np.float32), -20.0, 20.0)))
+    dil = cv2.dilate(prob, np.ones((3, 3), dtype=np.uint8))
+    is_max = (prob == dil) & (prob >= min_peak)
+    ys, xs = np.nonzero(is_max)
+    if len(xs) < 4:
+        return None
+    vals = prob[ys, xs]
+    order = np.argsort(-vals)
+    picked: list[tuple[int, int]] = []
+    min_d2 = float(min_dist * min_dist)
+    for idx in order:
+        py, px = int(ys[idx]), int(xs[idx])
+        if all((py - qy) ** 2 + (px - qx) ** 2 >= min_d2 for qy, qx in picked):
+            picked.append((py, px))
+            if len(picked) == 4:
+                break
+    if len(picked) < 4:
+        return None
+    coords = np.empty((4, 2), dtype=np.float64)
+    for i, (py, px) in enumerate(picked):
+        y0, y1 = max(0, py - 2), min(h, py + 3)
+        x0, x1 = max(0, px - 2), min(w, px + 3)
+        patch = prob[y0:y1, x0:x1].astype(np.float64)
+        # Sharpen slightly to suppress background floor in the 5x5 window
+        w_p = patch * patch
+        s = float(w_p.sum())
+        if s <= 1e-12:
+            coords[i] = [(px + 0.5) / w, (py + 0.5) / h]
+        else:
+            gy, gx = np.mgrid[y0:y1, x0:x1]
+            coords[i, 0] = float((w_p * (gx + 0.5)).sum() / s) / w
+            coords[i, 1] = float((w_p * (gy + 0.5)).sum() / s) / h
+    return clockwise(coords)
+
+
 class CornerNet:
     """Fixed 256x256 4-corner regressor (OpenCV DNN ONNX)."""
 
@@ -83,8 +125,8 @@ class CornerNet:
     def clone(self) -> 'CornerNet':
         return CornerNet(self.path, min_conf=self.min_conf)
 
-    def predict_crop(self, crop_u8: np.ndarray) -> tuple[np.ndarray, float]:
-        """Run on a 256x256 uint8 crop -> (corners_norm (4,2) in [0,1], presence_prob)."""
+    def predict_crop(self, crop_u8: np.ndarray) -> tuple[Optional[np.ndarray], float]:
+        """Run on a 256x256 uint8 crop -> (corners_norm (4,2) in [0,1] or None, presence_prob)."""
         x = crop_u8.astype(np.float32)[None, None] / 255.0 - 0.5
         self.net.setInput(x)
         outs = self.net.forward(self.out_names)
@@ -98,6 +140,11 @@ class CornerNet:
         if hm is None or pres is None:
             raise RuntimeError(f'unexpected CornerNet outputs: {[o.shape for o in outs]}')
         prob = float(1.0 / (1.0 + np.exp(-np.clip(pres, -30.0, 30.0))))
+        if hm.shape[0] == 1:
+            coords = decode_4peaks_numpy(hm[0])
+            if coords is None:
+                return None, 0.0
+            return coords, prob
         coords = dsnt_numpy(hm)
         return coords, prob
 
@@ -108,7 +155,7 @@ class CornerNet:
         sx0, sy0, side = _square_crop_box(x0, y0, x1, y1, w, h, margin=margin)
         crop = extract_square_crop(img, sx0, sy0, side, CROP_SIZE)
         coords_norm, prob = self.predict_crop(crop)
-        if prob < self.min_conf:
+        if coords_norm is None or prob < self.min_conf:
             return None, prob
         corners = coords_norm * side + np.array([sx0, sy0], dtype=np.float64)
         return clockwise(corners), prob

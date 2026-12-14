@@ -84,3 +84,22 @@ def test_synth_screen_ui_preserves_exterior_and_alters_screen():
         assert out.shape == img.shape and out.dtype == np.uint8
         assert out[10, 10] == 220
         assert not np.array_equal(out[110:170, 120:280], img[110:170, 120:280])
+
+
+def test_decode_4peaks_recovers_subpixel_corners_at_arbitrary_angle():
+    from fip.corner_net import decode_4peaks_numpy
+    from fip.detect import clockwise
+    H, W = 64, 64
+    ys = (np.arange(H) + 0.5) / H
+    xs = (np.arange(W) + 0.5) / W
+    gy, gx = np.meshgrid(ys, xs, indexing='ij')
+    gt = clockwise(np.array([[0.23, 0.31], [0.71, 0.22], [0.78, 0.67], [0.29, 0.76]], dtype=np.float64))
+    hm = np.zeros((H, W), dtype=np.float64)
+    sx, sy = 1.6 / W, 1.6 / H
+    for cx, cy in gt:
+        hm = np.maximum(hm, np.exp(-0.5 * (((gx - cx) / sx) ** 2 + ((gy - cy) / sy) ** 2)))
+    logits = np.log(np.clip(hm, 1e-4, 1.0 - 1e-4) / (1.0 - np.clip(hm, 1e-4, 1.0 - 1e-4)))
+    pred = decode_4peaks_numpy(logits)
+    assert pred is not None
+    err = min(np.linalg.norm((pred - np.roll(gt, s, axis=0)) * 256.0, axis=1).max() for s in range(4))
+    assert err < 0.5, f'sub-pixel peak error too large: {err:.3f} px'

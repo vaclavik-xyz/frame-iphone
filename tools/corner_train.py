@@ -29,7 +29,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fip.corner_net import CROP_SIZE, extract_square_crop  # noqa: E402
+from fip.corner_net import CROP_SIZE, decode_4peaks_numpy, extract_square_crop  # noqa: E402
 from fip.detect import clockwise  # noqa: E402
 from tools.nn_train import darken, load_manifest, mask_of, occlude_fingers  # noqa: E402
 
@@ -51,10 +51,12 @@ def cbr(i: int, o: int) -> nn.Sequential:
 class CornerNetModel(nn.Module):
     """Pretrained backbone -> 64x64 or 128x128 4-corner heatmaps + presence logit."""
 
-    def __init__(self, pretrained: bool = True, hi_res: bool = False, backbone: str = 'mbv3_small'):
+    def __init__(self, pretrained: bool = True, hi_res: bool = False, backbone: str = 'mbv3_small',
+                 out_channels: int = 4):
         super().__init__()
         self.hi_res = bool(hi_res)
         self.backbone_name = backbone
+        self.out_channels = int(out_channels)
         if backbone == 'mbv3_small':
             from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
             weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
@@ -108,10 +110,10 @@ class CornerNetModel(nn.Module):
         self.u2 = cbr(48 + c2, 32)
         if self.hi_res:
             self.u1 = cbr(32 + c1, 24)
-            self.hm_head = nn.Conv2d(24, 4, 1)
+            self.hm_head = nn.Conv2d(24, self.out_channels, 1)
         else:
             self.u1 = None
-            self.hm_head = nn.Conv2d(32, 4, 1)
+            self.hm_head = nn.Conv2d(32, self.out_channels, 1)
         self.pres_head = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
@@ -178,6 +180,33 @@ def corner_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
     kl = F.kl_div(probs.clamp_min(1e-8).log(), tgt_hm, reduction='batchmean') / 4.0
     px_err = float(torch.linalg.norm((pred_c - best_gt) * CROP_SIZE, dim=-1).mean().item())
     return bce + 25.0 * coord_l + 0.15 * kl, px_err
+
+
+def peak_heatmap_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
+                      gt_pres: torch.Tensor, sigma_px: float = 1.6) -> tuple[torch.Tensor, float]:
+    """Rotation-invariant 1-channel 4-peak focal heatmap loss + presence BCE (zero 180-deg branch cut)."""
+    bce = F.binary_cross_entropy_with_logits(pres.squeeze(-1), gt_pres)
+    b, _, h, w = hm.shape
+    ys = (torch.arange(h, device=hm.device, dtype=hm.dtype) + 0.5) / h
+    xs = (torch.arange(w, device=hm.device, dtype=hm.dtype) + 0.5) / w
+    gy, gx = torch.meshgrid(ys, xs, indexing='ij')
+    sx, sy = sigma_px / w, sigma_px / h
+    # Build 1-channel max-of-4-Gaussians target for positive samples, all zeros for negative samples
+    cx = gt_corners[:, :, 0:1, None]   # (B, 4, 1, 1)
+    cy = gt_corners[:, :, 1:2, None]
+    g4 = torch.exp(-0.5 * (((gx[None, None] - cx) / sx) ** 2 + ((gy[None, None] - cy) / sy) ** 2))
+    target = g4.amax(dim=1, keepdim=True) * gt_pres[:, None, None, None]  # (B, 1, H, W)
+    # CenterNet-style penalty-reduced focal loss on logits
+    p = torch.sigmoid(hm).clamp(1e-5, 1.0 - 1e-5)
+    pos_mask = (target >= 0.99).float()
+    neg_weight = (1.0 - target).pow(4.0)
+    # Smoothly supervise peak centers AND the full Gaussian skirt (BCE weighted towards peaks)
+    pos_loss = -torch.log(p) * (1.0 - p).pow(2.0) * target
+    neg_loss = -torch.log(1.0 - p) * p.pow(2.0) * neg_weight * (1.0 - pos_mask)
+    hm_loss = (pos_loss + neg_loss).sum(dim=(1, 2, 3)).mean() / 4.0
+    # Add direct L2 on probabilities so the 5x5 peak shape stays crisp for sub-pixel centroids
+    mse_loss = F.mse_loss(p, target) * 20.0
+    return bce + hm_loss + mse_loss, float(hm_loss.item())
 
 
 def apply_motion_blur(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -443,7 +472,7 @@ class CornerDataset(torch.utils.data.Dataset):
         return torch.from_numpy(x), torch.from_numpy(qn), torch.tensor(pres, dtype=torch.float32)
 
 
-def evaluate(net: nn.Module, dl, dev) -> tuple[float, float]:
+def evaluate(net: nn.Module, dl, dev, peaks: bool = False) -> tuple[float, float]:
     net.eval()
     errs = []
     correct = 0
@@ -456,13 +485,26 @@ def evaluate(net: nn.Module, dl, dev) -> tuple[float, float]:
             correct += int((pred_pos == gt_pos).sum().item())
             total += len(pres)
             if gt_pos.any():
-                pc, _ = dsnt_torch(hm[gt_pos.to(dev)])
-                pc = pc.cpu()
-                g0 = qn[gt_pos]
-                g1 = torch.roll(g0, 2, dims=1)
-                e0 = torch.linalg.norm((pc - g0) * CROP_SIZE, dim=-1).mean(dim=-1)
-                e1 = torch.linalg.norm((pc - g1) * CROP_SIZE, dim=-1).mean(dim=-1)
-                errs.extend(torch.minimum(e0, e1).tolist())
+                if peaks:
+                    hm_pos = hm[gt_pos.to(dev)].cpu().numpy()
+                    gt_np = qn[gt_pos].numpy()
+                    for h_i, g_i in zip(hm_pos, gt_np):
+                        pc = decode_4peaks_numpy(h_i[0])
+                        if pc is None:
+                            errs.append(float(CROP_SIZE))
+                            continue
+                        g_cw = clockwise(g_i)
+                        e = min(float(np.linalg.norm((pc - np.roll(g_cw, s, axis=0)) * CROP_SIZE, axis=1).mean())
+                                for s in range(4))
+                        errs.append(e)
+                else:
+                    pc, _ = dsnt_torch(hm[gt_pos.to(dev)])
+                    pc = pc.cpu()
+                    g0 = qn[gt_pos]
+                    g1 = torch.roll(g0, 2, dims=1)
+                    e0 = torch.linalg.norm((pc - g0) * CROP_SIZE, dim=-1).mean(dim=-1)
+                    e1 = torch.linalg.norm((pc - g1) * CROP_SIZE, dim=-1).mean(dim=-1)
+                    errs.extend(torch.minimum(e0, e1).tolist())
     net.train()
     med_px = float(np.median(errs)) if errs else 0.0
     acc = correct / max(total, 1)
@@ -479,6 +521,7 @@ def main():
     ap.add_argument('--lr', type=float, default=1.5e-3)
     ap.add_argument('--backbone', choices=('mbv3_small', 'mbv3_large', 'resnet18'), default='mbv3_small')
     ap.add_argument('--hi-res', action='store_true', help='output 128x128 heatmaps instead of 64x64')
+    ap.add_argument('--peaks', action='store_true', help='1-channel 4-peak rotation-invariant heatmap mode')
     ap.add_argument('--cache-ram', action='store_true', help='preload JPEG bytes into RAM for fast GPU training')
     ap.add_argument('--teacher', default=None, help='optional teacher .pt checkpoint for heatmap distillation')
     ap.add_argument('--teacher-backbone', choices=('mbv3_small', 'mbv3_large', 'resnet18'), default='mbv3_large')
@@ -495,11 +538,12 @@ def main():
     print('corner_train: train %d views (%d pos), val %d, backbone %s, hi_res %s' % (
         len(tr), sum(it['corners'] is not None for it in tr), len(va), a.backbone, a.hi_res), flush=True)
 
+    out_ch = 1 if a.peaks else 4
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
-    net = CornerNetModel(pretrained=True, hi_res=a.hi_res, backbone=a.backbone).to(dev)
+    net = CornerNetModel(pretrained=True, hi_res=a.hi_res, backbone=a.backbone, out_channels=out_ch).to(dev)
     teacher = None
     if a.teacher:
-        teacher = CornerNetModel(pretrained=False, hi_res=a.hi_res, backbone=a.teacher_backbone).to(dev)
+        teacher = CornerNetModel(pretrained=False, hi_res=a.hi_res, backbone=a.teacher_backbone, out_channels=out_ch).to(dev)
         teacher.load_state_dict(torch.load(a.teacher, map_location=dev, weights_only=True))
         teacher.eval()
         for p in teacher.parameters():
@@ -522,15 +566,21 @@ def main():
             x_d, qn_d, pr_d = x.to(dev, non_blocking=True), qn.to(dev, non_blocking=True), pres.to(dev, non_blocking=True)
             with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=use_bf16):
                 hm, pr = net(x_d)
-            loss, px = corner_loss(hm.float(), pr.float(), qn_d, pr_d)
+            if a.peaks:
+                loss, px = peak_heatmap_loss(hm.float(), pr.float(), qn_d, pr_d)
+            else:
+                loss, px = corner_loss(hm.float(), pr.float(), qn_d, pr_d)
             if teacher is not None:
                 with torch.no_grad(), torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=use_bf16):
                     t_hm, t_pr = teacher(x_d)
-                pos = pr_d > 0.5
-                if pos.any():
-                    s_lp = F.log_softmax(hm[pos].float().flatten(2), dim=-1)
-                    t_p = F.softmax(t_hm[pos].float().flatten(2), dim=-1)
-                    loss = loss + 0.15 * F.kl_div(s_lp, t_p, reduction='batchmean') / 4.0
+                if a.peaks:
+                    loss = loss + 10.0 * F.mse_loss(torch.sigmoid(hm.float()), torch.sigmoid(t_hm.float()))
+                else:
+                    pos = pr_d > 0.5
+                    if pos.any():
+                        s_lp = F.log_softmax(hm[pos].float().flatten(2), dim=-1)
+                        t_p = F.softmax(t_hm[pos].float().flatten(2), dim=-1)
+                        loss = loss + 0.15 * F.kl_div(s_lp, t_p, reduction='batchmean') / 4.0
                 t_prob = torch.sigmoid(t_pr.float().squeeze(-1))
                 loss = loss + 0.2 * F.binary_cross_entropy_with_logits(pr.float().squeeze(-1), t_prob)
             opt.zero_grad()
@@ -542,7 +592,7 @@ def main():
             n_b += 1
         msg = 'epoch %d  loss %.4f  tr_err %.2f px  %.0f s' % (ep, tot_l / n_b, tot_px / n_b, time.time() - t0)
         if dv is not None:
-            med_px, acc = evaluate(net, dv, dev)
+            med_px, acc = evaluate(net, dv, dev, peaks=a.peaks)
             msg += '  val_med %.2f px  pres_acc %.3f' % (med_px, acc)
             if acc >= 0.98 and med_px < best_val:
                 best_val = med_px
