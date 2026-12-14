@@ -12,7 +12,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .filter import PoseFilter
+from .filter import make_filter
 from .overlay_error import Truth, corner_error_mm, top_correct
 from .pose import model_corners
 from .source import FrameSet
@@ -37,6 +37,7 @@ class BenchParams:
     miss_mm: float = 4.0
     moving_mps: float = 0.15
     filter: dict = field(default_factory=dict)
+    filter_class: str = 'oneeuro'          # a fip.filter.FILTERS key
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Step:
     t_done_ns: int
     world: np.ndarray | None
     ms: float
+    kind: str = 'stereo'
 
 
 @dataclass
@@ -63,7 +65,7 @@ def simulate(
     tracker,
     params: BenchParams | None = None,
 ) -> tuple[list[Step], list[Tick]]:
-    """Replay sets through tracker and PoseFilter under live's timing rules."""
+    """Replay sets through tracker and the pose filter under live's timing rules."""
     if params is None:
         params = BenchParams()
     n = len(sets)
@@ -94,10 +96,11 @@ def simulate(
         dur_ms = base_ms * params.step_scale
         clock += int(round(dur_ms * 1e6))
         world = None if res.world is None else np.asarray(res.world, dtype=float).copy()
-        steps.append(Step(t_capture_ns=int(fs.t_ns), t_done_ns=clock, world=world, ms=dur_ms))
+        steps.append(Step(t_capture_ns=int(fs.t_ns), t_done_ns=clock, world=world, ms=dur_ms,
+                          kind=getattr(res, 'kind', 'stereo')))
         last_idx = pick
 
-    filt = PoseFilter(**params.filter)
+    filt = make_filter(params.filter_class, **params.filter)
     hold_ns = params.hold * 1e9
     t_start = int(sets[0].t_ns)
     t_end = int(sets[-1].t_ns)
@@ -114,7 +117,7 @@ def simulate(
         while si < len(steps) and steps[si].t_done_ns <= t:
             st = steps[si]
             if st.world is not None:
-                filt.update(st.t_capture_ns / 1e9, st.world)
+                filt.update(st.t_capture_ns / 1e9, st.world, kind=st.kind)
                 seen_ns = st.t_capture_ns
             si += 1
         drawn = filt.predict(t / 1e9 + params.lead)

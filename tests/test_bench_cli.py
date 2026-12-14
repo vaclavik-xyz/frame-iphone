@@ -347,3 +347,13 @@ def test_main_refuses_overlapping_model_manifest(tmp_path):
     with pytest.raises(ValueError, match='overlap_take'):
         bench_cli.main(['--takes', str(takes_file), '--set', f'net={model}'])
 
+
+
+def test_filter_class_selects_the_filter_and_its_parameters():
+    ov = bench_cli.parse_overrides(['filter_class=kalman', 'filter.gate_v=2'])
+    params, *_ = bench_cli.build_config(ov)
+    assert params.filter_class == 'kalman' and params.filter == {'gate_v': 2}
+    with pytest.raises(ValueError):          # a KalmanPoseFilter parameter on the One Euro filter
+        bench_cli.build_config(bench_cli.parse_overrides(['filter.gate_v=2']))
+    with pytest.raises(ValueError):
+        bench_cli.build_config(bench_cli.parse_overrides(['filter_class=nope']))

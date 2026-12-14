@@ -26,7 +26,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
 from fip.bench import BenchParams, Step, Tick, pool, score_take, simulate  # noqa: E402
-from fip.filter import PoseFilter  # noqa: E402
+from fip.filter import FILTERS  # noqa: E402
 from fip.overlay_error import Truth  # noqa: E402
 from fip.sources.recording import RecordingSource  # noqa: E402
 from fip.tracker import PhoneTracker  # noqa: E402
@@ -43,9 +43,10 @@ _BENCH_SCALAR_FIELDS = frozenset({
     'moving_mps',
 })
 _LIVE_FIELDS = frozenset({'lead', 'hold'})
-_FILTER_FIELDS = frozenset(inspect.signature(PoseFilter.__init__).parameters) - {'self'}
+_FILTER_FIELDS = {name: frozenset(inspect.signature(cls.__init__).parameters) - {'self'}
+                  for name, cls in FILTERS.items()}
 _TRACKER_FIELDS = frozenset(inspect.signature(PhoneTracker.__init__).parameters) - {'self', 'cams', 'net', 'lit'}
-_TOP_LEVEL_KEYS = _BENCH_SCALAR_FIELDS | {'tracker', 'filter', 'live', 'net', 'lit', 'truth_gap'}
+_TOP_LEVEL_KEYS = _BENCH_SCALAR_FIELDS | {'tracker', 'filter', 'filter_class', 'live', 'net', 'lit', 'truth_gap'}
 
 
 def _parse_value(raw: str):
@@ -108,10 +109,14 @@ def build_config(overrides: dict) -> tuple[BenchParams, dict, str | None, bool, 
     filter_ov = overrides.get('filter') or {}
     if not isinstance(filter_ov, dict):
         raise ValueError('filter override must use filter.<field>=VALUE')
-    bad_filter = set(filter_ov) - _FILTER_FIELDS
+    filter_class = overrides.get('filter_class', 'oneeuro')
+    if filter_class not in _FILTER_FIELDS:
+        raise ValueError(f'unknown filter_class {filter_class!r} (one of {", ".join(sorted(_FILTER_FIELDS))})')
+    bad_filter = set(filter_ov) - _FILTER_FIELDS[filter_class]
     if bad_filter:
         raise ValueError('unknown filter override(s): ' + ', '.join(sorted(bad_filter)))
     bench_kw['filter'] = dict(filter_ov)
+    bench_kw['filter_class'] = filter_class
 
     tracker_ov = overrides.get('tracker') or {}
     if not isinstance(tracker_ov, dict):
@@ -304,7 +309,7 @@ def main(argv: list[str] | None = None) -> dict:
     ap = argparse.ArgumentParser(description='Run the overlay benchmark over a take list.')
     ap.add_argument('--takes', default='bench/takes.json', help='take list JSON (default: bench/takes.json)')
     ap.add_argument('--set', dest='overrides', action='append', default=[], metavar='K=V',
-                    help='override parameter (e.g. tracker.max_rms=0.005, filter.beta=5, live.lead=0.03, net=models/screen.onnx, lit=false)')
+                    help='override parameter (e.g. tracker.max_rms=0.005, filter.beta=5, filter_class=kalman, live.lead=0.03, net=models/screen.onnx, lit=false)')
     ap.add_argument('--step-ms', type=float, default=None,
                     help='fixed tracker step duration in ms for deterministic runs (overrides measured wall time)')
     ap.add_argument('--every', type=int, default=1, help='use every N-th set for quick runs')
