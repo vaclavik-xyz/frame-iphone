@@ -352,6 +352,9 @@
     touchTarget = { nx: next[0], ny: next[1] };
   }
 
+  // Target ring radius in canvas pixels; the hit test uses the same radius.
+  function targetRadius() { return Math.max(28, W * 0.085); }
+
   function drawTouchOverlay() {
     if (activeStepId !== 'flash-thumb') return;
     // Draw finger trail
@@ -372,7 +375,7 @@
     // Draw target ring
     const tx = touchTarget.nx * W;
     const ty = touchTarget.ny * H;
-    const tr = Math.max(28, W * 0.085);
+    const tr = targetRadius();
     g.save();
     g.beginPath();
     g.arc(tx, ty, tr, 0, Math.PI * 2);
@@ -405,7 +408,9 @@
       touchDrawing = false;
     }
     let hit = false;
-    if (activeStepId === 'flash-thumb' && Math.hypot(nx - touchTarget.nx, ny - touchTarget.ny) < 0.14) {
+    // In pixels: normalized x and y have different scales on a tall screen.
+    const dist = Math.hypot((nx - touchTarget.nx) * W, (ny - touchTarget.ny) * H);
+    if (activeStepId === 'flash-thumb' && dist < targetRadius() * 1.5) {
       hit = true;
       pickNextTarget();
     }
