@@ -35,7 +35,7 @@ from .camera import Camera
 from .detect import Candidate, find_candidates, find_edges
 from .flow import FlowBridge
 from .geom import angle_deg
-from .identity import island, island_from_edge, rectify
+from .identity import island, island_direct, island_from_edge, rectify
 from .pose import DEFAULT_SIZE, Pose, mono_poses, stereo_pose
 from .source import FrameSet
 
@@ -198,11 +198,10 @@ class PhoneTracker:
             cam_net = self._nets.get(k)
             if cam_net is not None:
                 found = cam_net.candidates(f.image, self.masks[k], roi=roi)
-                if roi is not None and (full or not found):
-                    # the whole image too, like the lit-quad search: a phone that left the
-                    # window (a fast hand, a drifting prediction) is found again at once
-                    found += [c for c in cam_net.candidates(f.image, self.masks[k])
-                              if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size) for o in found)]
+                if roi is not None and not found:
+                    # whole-image fallback when the phone left the predicted window (no periodic
+                    # full-frame stutter while actively tracking inside the window)
+                    found = cam_net.candidates(f.image, self.masks[k])
                 out += [c for c in found if all(np.linalg.norm(c.centre - o.centre) > 0.35 * min(c.size, o.size)
                                                 for o in out)]
             if pred is None and getattr(self, 'hints', None):
@@ -360,10 +359,9 @@ class PhoneTracker:
             f = fs.frames.get(k)
             if f is None:
                 continue
-            crop = rectify(f.image, cam, pose, self.size)
-            if crop is None:
+            isl = island_direct(f.image, cam, pose, self.size)
+            if isl is None:
                 continue
-            isl = island(crop)
             total += isl.plus - isl.minus
             deepest = max(deepest, isl.plus, isl.minus)
         return total if deepest >= self.island_dip else 0.0

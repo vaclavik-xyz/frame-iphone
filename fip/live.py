@@ -122,12 +122,26 @@ class Live:
         self.sbs = None
         self.eye_l = None
         self.eye_r = None
+        self._sbs_poses = (openvr.TrackedDevicePose_t * 1)()
+        self._vsync_to_photons = 0.015
+        self._frame_period = 1.0 / 90.0
         self.tex = None
         if getattr(a, 'model3d', None):
             from .phone3d.gl_sbs import SteamVRSbsOverlay
             self.sbs = SteamVRSbsOverlay(self.ov, self.handle, a.model3d)
             self.eye_l = from34(self.sys.getEyeToHeadTransform(openvr.Eye_Left))
             self.eye_r = from34(self.sys.getEyeToHeadTransform(openvr.Eye_Right))
+            try:
+                v2p = float(self.sys.getFloatTrackedDeviceProperty(
+                    openvr.k_unTrackedDeviceIndex_Hmd, openvr.Prop_SecondsFromVsyncToPhotons_Float))
+                if 0.0 < v2p < 0.06:
+                    self._vsync_to_photons = v2p
+                hz = float(self.sys.getFloatTrackedDeviceProperty(
+                    openvr.k_unTrackedDeviceIndex_Hmd, openvr.Prop_DisplayFrequency_Float))
+                if 40.0 <= hz <= 240.0:
+                    self._frame_period = 1.0 / hz
+            except Exception:
+                pass
         else:
             from .sharedtex import SharedTexture
             self.tex = SharedTexture(self.ov, self.handle)
@@ -275,6 +289,24 @@ class Live:
 
     # ---- main loop
 
+    def _photon_head_pose(self, t: int):
+        """Predict HMD world pose at display photon time for rock-solid 3D SBS parallax."""
+        try:
+            ok, since_vsync, _ = self.sys.getTimeSinceLastVsync()
+            ahead = (self._frame_period - float(since_vsync)) + self._vsync_to_photons if ok else self._vsync_to_photons
+            ahead = float(np.clip(ahead, 0.0, 0.05))
+            self.sys.getDeviceToAbsoluteTrackingPose(
+                self.openvr.TrackingUniverseStanding, ahead, self._sbs_poses)
+            if self._sbs_poses[0].bPoseIsValid:
+                return from34(self._sbs_poses[0].mDeviceToAbsoluteTracking)
+        except Exception:
+            pass
+        head_w = self.heads.at(t)
+        if head_w is None:
+            with self.heads.lock:
+                head_w = self.heads.M[-1] if self.heads.M else None
+        return head_w
+
     def run(self):
         openvr = self.openvr
         shown = False
@@ -329,10 +361,7 @@ class Live:
             O = None
             if visible:
                 if self.sbs is not None:
-                    head_w = self.heads.at(t)
-                    if head_w is None:
-                        with self.heads.lock:
-                            head_w = self.heads.M[-1] if self.heads.M else None
+                    head_w = self._photon_head_pose(t)
                     if head_w is not None:
                         M_s = M.copy()
                         dx = self.offset_x + self.a.nudge / 1000.0

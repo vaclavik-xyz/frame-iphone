@@ -104,17 +104,27 @@ class ScreenNet:
 
     @staticmethod
     def _candidate(img, corners, mask) -> Optional[Candidate]:
+        h, w = img.shape[:2]
         q = np.round(corners).astype(np.int32)
-        m = np.zeros(img.shape, np.uint8)
-        cv2.fillPoly(m, [q], 1)
-        if mask is not None:
-            if (m & (mask > 0)).sum() < 0.9 * m.sum():
-                return None                              # mostly outside the lens circle
+        pad = 5
+        x0 = max(0, int(q[:, 0].min()) - pad)
+        y0 = max(0, int(q[:, 1].min()) - pad)
+        x1 = min(w, int(q[:, 0].max()) + pad + 1)
+        y1 = min(h, int(q[:, 1].max()) + pad + 1)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        sub = img[y0:y1, x0:x1]
+        m = np.zeros(sub.shape, np.uint8)
+        cv2.fillPoly(m, [q - [x0, y0]], 1)
         area = float(m.sum())
         if area < 1:
             return None
+        if mask is not None:
+            sub_mask = mask[y0:y1, x0:x1]
+            if (m & (sub_mask > 0)).sum() < 0.9 * area:
+                return None                              # mostly outside the lens circle
         ring = (cv2.dilate(m, np.ones((9, 9), np.uint8)) > 0) & (m == 0)
-        inside = img[m > 0]
+        inside = sub[m > 0]
         return Candidate(corners=corners.astype(float), level=NET_LEVEL, area=area, solidity=1.0, fit_px=0.0,
-                         mean_in=float(inside.mean()), mean_ring=float(img[ring].mean()) if ring.any() else 0.0,
+                         mean_in=float(inside.mean()), mean_ring=float(sub[ring].mean()) if ring.any() else 0.0,
                          sat=float((inside >= 250).mean()))

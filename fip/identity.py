@@ -88,6 +88,35 @@ def island(crop: np.ndarray, near_mm: float = 2.0, far_mm: float = 10.0) -> Isla
     return Island(plus, minus, max(lp, lm))
 
 
+def island_direct(img: np.ndarray, cam: Camera, pose: Pose, size,
+                  near_mm: float = 2.0, far_mm: float = 10.0) -> Island | None:
+    """Fast equivalent of ``island(rectify(img, cam, pose, size))``: projects and remaps
+    only the two narrow end strips (near_mm..far_mm from each short edge, ~10x fewer pixels)."""
+    L, S = size[0] * pose.scale, size[1] * pose.scale
+    w = int(round(L * 1000 * PX_PER_MM))
+    h = int(round(S * 1000 * PX_PER_MM))
+    a, b = int(near_mm * PX_PER_MM), int(far_mm * PX_PER_MM)
+    if w < 20 or h < 10 or b <= a or w - b < 0:
+        return None
+    xs_all = (np.arange(w) + 0.5) / w * L - (L / 2)
+    xs_minus = xs_all[a:b]
+    xs_plus = xs_all[w - b:w - a]
+    nw = len(xs_minus)
+    xs = np.concatenate([xs_minus, xs_plus])
+    ys = (S / 2) - (np.arange(h) + 0.5) / h * S
+    X, Y = np.meshgrid(xs, ys)
+    pts = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], axis=1) @ pose.R.T + pose.t
+    uv, depth = cam.project(pts)
+    if (depth <= 0.05).any():
+        return None
+    mapx = uv[:, 0].reshape(h, 2 * nw).astype(np.float32)
+    mapy = uv[:, 1].reshape(h, 2 * nw).astype(np.float32)
+    strips = cv2.remap(img, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    minus, lm = _dip(strips[:, :nw])
+    plus, lp = _dip(strips[:, nw:])
+    return Island(plus, minus, max(lp, lm))
+
+
 # The island's centre below the display's top edge: 11 pt inset plus half its 37.33 pt
 # height, at 3 px per pt and 460 ppi (iOS layout figures for the Pro models, from memory:
 # **unverified** for the 17 Pro Max). docs/detection.md uses it to anchor the drawn screen.

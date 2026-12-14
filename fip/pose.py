@@ -77,21 +77,29 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=12, hub
         w = np.where(mag > huber_k, huber_k / np.maximum(mag, 1e-12), 1.0)
         return np.repeat(w, 2)
 
+    def residual_and_jac(R, t, s):
+        q = (s * points) @ R.T
+        p = q + t - origins
+        inv_n = 1.0 / np.linalg.norm(p, axis=1, keepdims=True)
+        v = p * inv_n
+        r = np.einsum('nij,nj->ni', T, v).ravel() / RAY_SIGMA
+        # Analytic Jacobian: dv/dp = (I - v v^T) / ||p||, T_k . (I - v v^T) = T_k - (T_k . v) v
+        # Let G_nk = (T_nk - (T_nk . v_n) v_n) / (||p_n|| * RAY_SIGMA), shape (N, 2, 3)
+        tv = np.einsum('nij,nj->ni', T, v)                                  # (N, 2)
+        G = (T - tv[:, :, None] * v[:, None, :]) * (inv_n[:, None, :] / RAY_SIGMA)
+        J = np.empty((r.size, n_par), dtype=np.float64)
+        # Translation: dp/dt = I -> d(r_nk)/dt = G_nk
+        J[:, 3:6] = G.reshape(-1, 3)
+        # Rotation (left-multiplied rodrigues(d) @ R): dp/dd = -[q]_x -> G_nk . (d x q) = (q x G_nk) . d
+        J[:, :3] = np.cross(q[:, None, :], G).reshape(-1, 3)
+        if fit_scale:
+            # Scale: dp/ds = points @ R.T = q / s
+            pr = points @ R.T
+            J[:, 6] = np.einsum('nij,nj->ni', G, pr).ravel()
+        return r, J
+
     for _ in range(iters):
-        r0 = residual(R, t, s)
-        J = np.empty((r0.size, n_par))
-        h = 1e-6
-        for k in range(n_par):
-            if k < 3:
-                d = np.zeros(3)
-                d[k] = h
-                J[:, k] = (residual(rodrigues(d) @ R, t, s) - r0) / h
-            elif k < 6:
-                d = np.zeros(3)
-                d[k - 3] = h
-                J[:, k] = (residual(R, t + d, s) - r0) / h
-            else:
-                J[:, k] = (residual(R, t, s + h) - r0) / h
+        r0, J = residual_and_jac(R, t, s)
         w = corner_weights(r0)
         if w is not None:
             sw = np.sqrt(w)
@@ -104,7 +112,7 @@ def fit(points, rays, origins, R0, t0, scale=1.0, fit_scale=False, iters=12, hub
             s = float(np.clip(s + step[6], 0.5, 2.0))
         if np.linalg.norm(step[:6]) < 1e-8:
             break
-    r = residual(R, t, s)
+    r, _ = residual_and_jac(R, t, s)
     w = corner_weights(r)
     rms = np.sqrt(np.mean((w if w is not None else 1.0) * (r ** 2))) * RAY_SIGMA
     return R, t, s, float(rms)
@@ -170,10 +178,10 @@ def stereo_pose(camA: Camera, cornersA: np.ndarray, camB: Camera, cornersB: np.n
         s0 = float(np.mean(np.linalg.norm(Xs - np.roll(Xs, -1, axis=0), axis=1)) /
                    np.mean(np.linalg.norm(model - np.roll(model, -1, axis=0), axis=1)))
         Rf, tf, sf, rms = fit(pts, rays, org, R, t, scale=s0, fit_scale=fit_scale, huber_k=2.5)
-        cand.append(Pose(Rf, tf, sf, rms, 2))
-    if not cand:
-        return None
-    return min(cand, key=lambda p: p.rms_rad)
+        # The other valid start is the same rectangle rotated 180 deg about its normal
+        # (resolved later by PhoneTracker via Pose.flipped()), so one fit suffices.
+        return Pose(Rf, tf, sf, rms, 2)
+    return None
 
 
 def mono_poses(cam: Camera, corners: np.ndarray, size=DEFAULT_SIZE, scale=1.0) -> list[Pose]:
