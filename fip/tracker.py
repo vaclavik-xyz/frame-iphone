@@ -15,7 +15,8 @@ Per FrameSet (fip.source):
    few sets (``_steady``). Without a stereo pose, one camera's pose
    (known size) is used only near the prediction.
 4. Which end is the top (the 180° ambiguity of a rectangle): the island's end, +x, when it
-   is seen; otherwise the turn nearest the previous pose.
+   is seen (while tracking, against the previous pose only after ``turn_sets`` sets in a
+   row); otherwise the turn nearest the previous pose.
 
 Hand input (ft-hands) is optional: ``step(fs, hints=palms)`` adds full-size searches around
 the hands while nothing is tracked; without it the tracker works from the screen alone, as
@@ -77,7 +78,8 @@ class PhoneTracker:
                  window_px=60, mono_tilt_deg=25.0, require_island=True,
                  island_score=80.0, island_dip=100.0, full_res_every=3,
                  steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
-                 net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True, parallel=True):
+                 net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True, parallel=True,
+                 turn_sets=3):
         """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
         detector's (lit=False: the network's alone), docs/network.md."""
         self.net, self.lit = net, lit
@@ -103,6 +105,11 @@ class PhoneTracker:
         self.steady_scale = steady_scale
         self.steady_seen: list[tuple[int, np.ndarray]] = []   # (t, world position) while acquiring
         self.lost = 0                              # sets in a row without a pose
+        # While tracking, the island turns the pose against continuity only after this many
+        # posed sets in a row say so: a phone can't turn over in 33 ms, but one misread
+        # island (dark app, keyboard at the bottom) did, flipping the overlay (live test t14).
+        self.turn_sets = turn_sets
+        self._turn_votes = 0
         self.island_mm: list[float] = []           # recent island_from_edge measurements
         self.island_every = 5                      # measure it every 5th posed set (4 px/mm crops)
         self.posed = 0
@@ -303,7 +310,17 @@ class PhoneTracker:
                 pose, score = pose.flipped(), -score
             if pred is not None:
                 by_continuity = self._orient(pose, pred, head)
-                res.island_turned = by_continuity is not pose
+                if by_continuity is pose:
+                    self._turn_votes = 0
+                else:
+                    self._turn_votes += 1
+                    if self._turn_votes >= self.turn_sets:
+                        res.island_turned = True
+                        self._turn_votes = 0
+                    else:
+                        pose, score = by_continuity, -score
+            else:
+                self._turn_votes = 0
         else:
             pose = self._orient(pose, pred, head)
             score = self._island(fs, pose) if pose is not best[0] else score

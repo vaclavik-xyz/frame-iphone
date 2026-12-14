@@ -241,8 +241,25 @@ def test_island_turning_the_continuity_choice_is_reported():
     # the phone turned 180 degrees about its normal between two sets: continuity alone would
     # keep the old top; the island says otherwise
     turned = Pose(truth.R @ np.diag([-1.0, -1.0, 1.0]), truth.t)
-    r = tr.step(frameset(cams, turned, head, 33_000_000))
+    for k in range(1, tr.turn_sets):
+        # fewer sets than turn_sets in a row: one misread island must not flip the overlay
+        r = tr.step(frameset(cams, turned, head, k * 33_000_000))
+        assert not r.island_turned and angle_deg(r.pose.R, truth.R) < 3.0
+    r = tr.step(frameset(cams, turned, head, tr.turn_sets * 33_000_000))
     assert r.island_turned and angle_deg(r.pose.R, turned.R) < 3.0
+
+
+def test_a_single_contrary_island_reading_does_not_flip_the_pose():
+    cams = head_cams()
+    head = np.eye(4)
+    tr = PhoneTracker({c.name: c for c in cams})
+    truth = Pose(rodrigues([0.2, -0.3, 0.1]), np.array([0.02, -0.1, -0.42]))
+    turned = Pose(truth.R @ np.diag([-1.0, -1.0, 1.0]), truth.t)
+    t = 0
+    for phone in (truth, truth, turned, truth, turned, truth):
+        r = tr.step(frameset(cams, phone, head, t))
+        t += 33_000_000
+        assert r.pose is not None and angle_deg(r.pose.R, truth.R) < 3.0
 
 
 def test_island_position_is_measured_from_the_top_edge():
