@@ -146,7 +146,7 @@ class Live:
             from .sharedtex import SharedTexture
             self.tex = SharedTexture(self.ov, self.handle)
         self.heads = PoseHistory(keep_s=10.0)
-        self.filter = PoseFilter()
+        self.filter = PoseFilter(**dict(_filter_kv(kv) for kv in getattr(a, 'filter', None) or []))
         self.lock = threading.Lock()
         self.seen_ns = 0
         self.offset_x = 0.0
@@ -409,8 +409,15 @@ class Live:
             self.openvr.shutdown()
 
 
+def _filter_kv(kv: str) -> tuple[str, float]:
+    k, _, v = kv.partition('=')
+    return k.strip(), float(v)
+
+
 def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
+    ap.add_argument('--filter', action='append', metavar='K=V',
+                    help='PoseFilter argument, e.g. --filter d_cutoff=0.7 (tools/filter_sim.py)')
     ap.add_argument('--lead', type=float, default=0.03, help='draw this far ahead of the last capture (s)')
     ap.add_argument('--hold', type=float, default=0.4, help='hide after this long without the phone (s)')
     ap.add_argument('--port', type=int, default=38790, help="frame/airplay.sh's loopback port")
