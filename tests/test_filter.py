@@ -41,3 +41,24 @@ def test_reset_after_a_gap():
     M = f.update(1.0, pose([1, 0, 0]))           # 1 s later: start over, no smoothing across
     assert np.allclose(M[:3, 3], [1, 0, 0])
     assert f.predict(5.0)[0, 3] == 1.0            # no velocity after a reset, ahead capped
+
+
+def test_velocity_is_unbiased_at_constant_speed():
+    f = PoseFilter()
+    for i in range(60):
+        t = i / 30
+        f.update(t, pose([0.5 * t, 0.0, 0.0]))
+    # Previously biased +40% (0.70 m/s for 0.50 m/s true speed)
+    assert abs(f.v[0] - 0.5) < 0.02
+
+
+def test_depth_jitter_damped_stronger_than_lateral():
+    rng = np.random.default_rng(1)
+    f = PoseFilter(depth_scale=0.5)
+    out = []
+    for i in range(300):
+        # Equal 3 mm noise in X and Z (screen normal is +Z)
+        M = pose([rng.normal(0, 0.003), 0.0, rng.normal(0, 0.003)])
+        out.append(f.update(i / 30, M)[:3, 3])
+    arr = np.array(out[60:])
+    assert np.std(arr[:, 2]) < 0.85 * np.std(arr[:, 0])
