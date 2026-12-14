@@ -180,6 +180,21 @@ def corner_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
     return bce + 25.0 * coord_l + 0.15 * kl, px_err
 
 
+def apply_motion_blur(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Apply a short directional 1D motion blur kernel (3-9 px) simulating fast hand motion."""
+    k = int(rng.choice([3, 5, 7, 9]))
+    angle = float(rng.uniform(0.0, 180.0))
+    kernel = np.zeros((k, k), dtype=np.float32)
+    kernel[k // 2, :] = 1.0
+    M = cv2.getRotationMatrix2D((k / 2.0 - 0.5, k / 2.0 - 0.5), angle, 1.0)
+    kernel = cv2.warpAffine(kernel, M, (k, k))
+    s = float(kernel.sum())
+    if s > 1e-6:
+        kernel /= s
+        return cv2.filter2D(x, -1, kernel)
+    return x
+
+
 def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
                   neg_prob: float = 0.25, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
     """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
@@ -263,7 +278,9 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
             qn = canonical_quad(qn)
         x = crop.astype(np.float32) / 255.0
         x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
-        if rng.random() < 0.3:
+        if rng.random() < 0.25:
+            x = apply_motion_blur(x, rng)
+        elif rng.random() < 0.25:
             x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.3, 1.2))
         x = x + rng.normal(0, rng.uniform(0, 0.04), x.shape).astype(np.float32)
     else:
@@ -331,6 +348,8 @@ def main():
     ap.add_argument('--backbone', choices=('mbv3_small', 'mbv3_large', 'resnet18'), default='mbv3_small')
     ap.add_argument('--hi-res', action='store_true', help='output 128x128 heatmaps instead of 64x64')
     ap.add_argument('--cache-ram', action='store_true', help='preload JPEG bytes into RAM for fast GPU training')
+    ap.add_argument('--teacher', default=None, help='optional teacher .pt checkpoint for heatmap distillation')
+    ap.add_argument('--teacher-backbone', choices=('mbv3_small', 'mbv3_large', 'resnet18'), default='mbv3_large')
     ap.add_argument('--val', nargs='*', default=[])
     ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET')
     ap.add_argument('--workers', type=int, default=6)
@@ -346,6 +365,14 @@ def main():
 
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
     net = CornerNetModel(pretrained=True, hi_res=a.hi_res, backbone=a.backbone).to(dev)
+    teacher = None
+    if a.teacher:
+        teacher = CornerNetModel(pretrained=False, hi_res=a.hi_res, backbone=a.teacher_backbone).to(dev)
+        teacher.load_state_dict(torch.load(a.teacher, map_location=dev, weights_only=True))
+        teacher.eval()
+        for p in teacher.parameters():
+            p.requires_grad_(False)
+        print('loaded teacher:', a.teacher, flush=True)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
     dl = torch.utils.data.DataLoader(
@@ -362,6 +389,16 @@ def main():
             with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=use_bf16):
                 hm, pr = net(x_d)
             loss, px = corner_loss(hm.float(), pr.float(), qn_d, pr_d)
+            if teacher is not None:
+                with torch.no_grad(), torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=use_bf16):
+                    t_hm, t_pr = teacher(x_d)
+                pos = pr_d > 0.5
+                if pos.any():
+                    s_lp = F.log_softmax(hm[pos].float().flatten(2), dim=-1)
+                    t_p = F.softmax(t_hm[pos].float().flatten(2), dim=-1)
+                    loss = loss + 0.15 * F.kl_div(s_lp, t_p, reduction='batchmean') / 4.0
+                t_prob = torch.sigmoid(t_pr.float().squeeze(-1))
+                loss = loss + 0.2 * F.binary_cross_entropy_with_logits(pr.float().squeeze(-1), t_prob)
             opt.zero_grad()
             loss.backward()
             opt.step()
