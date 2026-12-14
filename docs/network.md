@@ -144,3 +144,22 @@ Benchmarked on the Frame (`tools/bench.py`, `--set lit=false --set hold=0.8`):
 
 The ROI cascade beats v4 on every suite while keeping 0/3600 false positives on both room/TV
 and dual-monitor `no-phone` takes (`step_ms` 10.9 ms idle, 28.2–38.7 ms tracking).
+
+## Distilled `CornerNet v4` (`mbv3_small`) and offline stress test (2026-12-14)
+
+To halve `CornerNet` CPU cost on the Frame (~6.5 ms vs 12.3 ms) without losing accuracy under
+motion blur and finger occlusion, `corners-v4-distill.onnx` (`MobileNetV3-Small`, 64×64 DSNT,
+3.95 MB ONNX) was distilled on NVIDIA GB10 from the `corner-v3-large` teacher (heatmap MSE +
+corner L1 + presence BCE, 80 epochs × 250 steps, batch 64, BF16, 40% finger occlusion, 25%
+directional motion blur; best `val_med = 1.27 px`, `pres_acc = 1.000`).
+
+Offline stress test on the held-out `val` split (`tools/corner_eval.py`, 246 positive + 237
+negative crops, `min_conf = 0.95`, measured on Mac CPU):
+
+| model | size | clean med/p90 (rec) | fingers med/p90 (rec) | blur med/p90 (rec) | FP | Mac ms |
+|---|---:|---|---|---|---|---:|
+| `corners.onnx` (`v3-large`) | 12.0 MB | 1.69 / 2.41 px (100%) | 2.04 / 3.23 px (100%) | 1.98 / 2.98 px (100%) | 0 / 237 | 5.70 |
+| `corners-v4-distill.onnx` (`v4-small`) | 3.95 MB | **1.62** / 3.03 px (100%) | 2.24 / 3.67 px (100%) | **1.92 / 2.96 px** (100%) | 0 / 237 | **3.10** |
+
+Frame end-to-end `bench.py` comparison (including `FlowBridge`, stabilized `PoseFilter`, and
+parallel stereo detection) is pending until the Frame is back online.
