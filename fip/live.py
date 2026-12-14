@@ -97,6 +97,18 @@ def render_log_line(t_ns: int, shown: bool, drawn: np.ndarray | None, overlay: n
     })
 
 
+def step_alpha(alpha: float, want: bool, dt: float, fade_in: float = 0.08, fade_out: float = 0.25) -> float:
+    """Smoothly ramp overlay alpha in [0, 1] to avoid harsh 1/0 blinking during brief dropouts."""
+    dt = max(0.0, float(dt))
+    if want:
+        if fade_in <= 0.0:
+            return 1.0
+        return min(1.0, alpha + dt / fade_in)
+    if fade_out <= 0.0:
+        return 0.0
+    return max(0.0, alpha - dt / fade_out)
+
+
 class Live:
     def __init__(self, a):
         import openvr
@@ -266,6 +278,9 @@ class Live:
     def run(self):
         openvr = self.openvr
         shown = False
+        alpha = 0.0
+        last_alpha = -1.0
+        last_tick_ns = now_ns()
         last_status = time.monotonic()
         last_frame = -1
         landscape = False
@@ -279,6 +294,8 @@ class Live:
                 self.tex.show(pat)
         while True:
             t = now_ns()
+            dt = (t - last_tick_ns) / 1e9
+            last_tick_ns = t
             if self.mirror is not None and not self.a.test_pattern:
                 m = self.mirror.get()
                 if m is not None and m.n != last_frame:
@@ -307,8 +324,10 @@ class Live:
                         M[:3, 3] = p
                         fresh = True
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
+            alpha = step_alpha(alpha, show, dt)
+            visible = alpha > 0.0 and M is not None
             O = None
-            if show:
+            if visible:
                 if self.sbs is not None:
                     head_w = self.heads.at(t)
                     if head_w is None:
@@ -324,9 +343,12 @@ class Live:
                     w_m = self.width_m if self.width_m is not None else overlay_width(landscape)
                     self.ov.setOverlayWidthInMeters(self.handle, w_m)
                     self.ov.setOverlayTransformAbsolute(self.handle, openvr.TrackingUniverseStanding, mat34(O))
-            if show != shown:
-                (self.ov.showOverlay if show else self.ov.hideOverlay)(self.handle)
-                shown = show
+            if abs(alpha - last_alpha) > 1e-3:
+                self.ov.setOverlayAlpha(self.handle, float(alpha))
+                last_alpha = alpha
+            if visible != shown:
+                (self.ov.showOverlay if visible else self.ov.hideOverlay)(self.handle)
+                shown = visible
             if self.renderf:
                 self.renderf.write(render_log_line(t, show, M, O) + '\n')
             if time.monotonic() - last_status > 5.0:
