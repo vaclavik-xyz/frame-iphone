@@ -49,9 +49,9 @@ def cbr(i: int, o: int) -> nn.Sequential:
 
 
 class CornerNetModel(nn.Module):
-    """Pretrained MobileNetV3-Small -> 64x64 4-corner heatmaps + presence logit (~880 k params)."""
+    """Pretrained MobileNetV3-Small -> 64x64 or 128x128 4-corner heatmaps + presence logit."""
 
-    def __init__(self, pretrained: bool = True):
+    def __init__(self, pretrained: bool = True, hi_res: bool = False):
         super().__init__()
         from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
         weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
@@ -61,7 +61,8 @@ class CornerNetModel(nn.Module):
         with torch.no_grad():
             new_c0.weight.copy_(c0.weight.sum(dim=1, keepdim=True))
         feats[0][0] = new_c0
-        self.s1 = feats[0:1]   # 1/2, 16
+        self.hi_res = bool(hi_res)
+        self.s1 = feats[0:1]   # 1/2, 16 (128x128)
         self.s2 = feats[1:2]   # 1/4, 16 (64x64)
         self.s3 = feats[2:4]   # 1/8, 24 (32x32)
         self.s4 = feats[4:9]   # 1/16, 48 (16x16)
@@ -69,7 +70,12 @@ class CornerNetModel(nn.Module):
         self.u4 = cbr(96 + 48, 48)
         self.u3 = cbr(48 + 24, 32)
         self.u2 = cbr(32 + 16, 32)
-        self.hm_head = nn.Conv2d(32, 4, 1)
+        if self.hi_res:
+            self.u1 = cbr(32 + 16, 16)
+            self.hm_head = nn.Conv2d(16, 4, 1)
+        else:
+            self.u1 = None
+            self.hm_head = nn.Conv2d(32, 4, 1)
         self.pres_head = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
@@ -86,7 +92,9 @@ class CornerNetModel(nn.Module):
         y = self.u4(torch.cat([up(x5), x4], 1))
         y = self.u3(torch.cat([up(y), x3], 1))
         y = self.u2(torch.cat([up(y), x2], 1))
-        hm = self.hm_head(y)          # (B, 4, 64, 64)
+        if self.u1 is not None:
+            y = self.u1(torch.cat([up(y), x1], 1))
+        hm = self.hm_head(y)          # (B, 4, 64, 64) or (B, 4, 128, 128)
         pres = self.pres_head(x5)     # (B, 1)
         return hm, pres
 
@@ -128,8 +136,9 @@ def corner_loss(hm: torch.Tensor, pres: torch.Tensor, gt_corners: torch.Tensor,
     choose_rot = l1 < l0
     best_gt = torch.where(choose_rot.view(-1, 1, 1), gt_p_rot, gt_p)
     coord_l = torch.minimum(l0, l1).mean()
-    # Heatmap JS/KL regularization keeps peaks sharp
-    tgt_hm = gaussian_heatmaps(best_gt, hm_p.shape[2], hm_p.shape[3], sigma_px=2.0)
+    # Heatmap JS/KL regularization keeps peaks sharp (scale sigma with heatmap resolution)
+    sigma = 2.0 * (hm_p.shape[2] / 64.0)
+    tgt_hm = gaussian_heatmaps(best_gt, hm_p.shape[2], hm_p.shape[3], sigma_px=sigma)
     kl = F.kl_div(probs.clamp_min(1e-8).log(), tgt_hm, reduction='batchmean') / 4.0
     px_err = float(torch.linalg.norm((pred_c - best_gt) * CROP_SIZE, dim=-1).mean().item())
     return bce + 25.0 * coord_l + 0.15 * kl, px_err
@@ -275,6 +284,7 @@ def main():
     ap.add_argument('--steps', type=int, default=250)
     ap.add_argument('--batch', type=int, default=32)
     ap.add_argument('--lr', type=float, default=1.5e-3)
+    ap.add_argument('--hi-res', action='store_true', help='output 128x128 heatmaps instead of 64x64')
     ap.add_argument('--val', nargs='*', default=[])
     ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET')
     ap.add_argument('--workers', type=int, default=6)
@@ -289,7 +299,7 @@ def main():
         len(tr), sum(it['corners'] is not None for it in tr), len(va)), flush=True)
 
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
-    net = CornerNetModel(pretrained=True).to(dev)
+    net = CornerNetModel(pretrained=True, hi_res=a.hi_res).to(dev)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
     dl = torch.utils.data.DataLoader(

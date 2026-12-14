@@ -74,7 +74,7 @@ def dsnt_numpy(heatmaps: np.ndarray) -> np.ndarray:
 class CornerNet:
     """Fixed 256x256 4-corner regressor (OpenCV DNN ONNX)."""
 
-    def __init__(self, path: str = DEFAULT_CORNER_MODEL, min_conf: float = 0.5):
+    def __init__(self, path: str = DEFAULT_CORNER_MODEL, min_conf: float = 0.85):
         self.net = cv2.dnn.readNetFromONNX(path)
         self.out_names = self.net.getUnconnectedOutLayersNames()
         self.min_conf = float(min_conf)
@@ -126,7 +126,7 @@ class HybridScreenNet:
         corner_path: str = DEFAULT_CORNER_MODEL,
         coarse_thresh: float = 0.4,
         min_area: float = 250.0,
-        min_conf: float = 0.5,
+        min_conf: float = 0.85,
     ):
         self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area)
         self.corners = CornerNet(corner_path, min_conf=min_conf)
