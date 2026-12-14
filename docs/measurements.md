@@ -229,3 +229,49 @@ wearer: "much better".
   both cameras there, stereo scale 0.91 in one of the four checked): the network, trained
   at the desk only, misses that look in a new room. 8 had candidates in both cameras but
   no stereo pose.
+
+## Pose filter replay (2026-12-15, pose logs of live tests t13 and t14)
+
+`tools/filter_sim.py` on the `fip.live --pose-log` files of t13 (4048 results: 974 stereo,
+776 mono, 3530 scored render ticks) and t14 (11237 results: 6243 stereo, 681 mono, 17856
+ticks); lead 30 ms, error at display time (+20 ms) against the raw poses smoothed with
+sigma 50 ms, shake = corner second difference per 90 Hz tick (docstring of the tool).
+Not yet tried in the headset: whether the lower number looks steadier is unverified.
+
+- **Measurement noise** (robust MAD of each stereo pose against a local quadratic fit of its
+  neighbours within 120 ms, screen frame): in-plane 0.5-0.6 / 0.3 mm (t13 / t14), along the
+  normal 1.7 / 0.8 mm, tilt 1.3-1.9 / 0.5-0.6 deg, spin 0.4 / 0.2 deg. Mono poses about 2x
+  by the plain std, from only 21 / 75 mono poses with enough neighbours.
+- **`KalmanPoseFilter`** (`fip/filter.py`, `--filter-class kalman`): constant-velocity
+  Kalman on position and rotation with that noise (anisotropic, x2 for mono), prediction
+  gated by how far the velocity estimate stands out of its uncertainty, and each update's
+  jump blended out over the next 33 ms (`blend`, one tracker frame) instead of landing on
+  one render tick. Its parameters were picked on a grid over **t14 only** (accel, ang_accel,
+  gate_v, blend, max_ahead: least shake p90 with err p90 at most the One Euro default's);
+  t13 was held out. The sigmas were not tuned.
+- The blend works for the One Euro filter too (`blend=0.033`); listed for a fair comparison.
+
+err and shake in mm, median / p90:
+
+| variant | t13 err | t13 shake | t14 err | t14 shake |
+|---|---|---|---|---|
+| One Euro, default | 5.23 / 12.75 | 0.36 / 8.84 | 2.35 / 9.99 | 0.29 / 4.07 |
+| One Euro, `d_cutoff=0.7 max_ahead=0.05 rot_beta=1` | 3.82 / 14.17 | 0.00 / 3.33 | 2.04 / 13.25 | 0.13 / 1.81 |
+| One Euro, default + `blend=0.033` | 5.25 / 12.77 | 0.18 / 3.60 | 2.35 / 10.54 | 0.05 / 1.43 |
+| One Euro, `d_cutoff=0.7 max_ahead=0.05 rot_beta=1 blend=0.033` | 3.89 / 15.23 | 0.02 / 1.00 | 2.09 / 14.12 | 0.02 / 0.43 |
+| Kalman, `gate_v=0 blend=0` | 4.57 / 10.57 | 0.00 / 6.23 | 2.11 / 8.48 | 0.48 / 3.64 |
+| Kalman, `blend=0` | 3.92 / 10.35 | 0.00 / 4.43 | 1.79 / 8.83 | 0.32 / 2.52 |
+| **Kalman, default** | 3.96 / 10.88 | 0.03 / 1.39 | 1.84 / 9.68 | 0.02 / 0.67 |
+| Kalman, isotropic (`depth_sigma=0.0006 spin_sigma=1.5`) | 4.12 / 11.01 | 0.04 / 1.73 | 1.88 / 9.58 | 0.02 / 0.74 |
+| Kalman, `mono_scale=1` | 3.97 / 10.82 | 0.04 / 1.50 | 1.85 / 9.69 | 0.02 / 0.68 |
+
+The Kalman default is the one variant with less shake than the best One Euro setting and
+a lower p90 error than the One Euro default on both logs. The velocity gate and the blend
+do most of it; the anisotropic noise and the mono weight help on t13 (many mono poses, a
+noisier session) and hardly on t14. A Kalman filter without either keeps the One Euro
+filter's trade-off: with a fixed process noise it smooths less at rest (`accel=0.5`, no
+prediction: translation shake p90 4.8 mm against the One Euro filter's 1.6 on t13). A process noise raised with the innovations
+(a manoeuvre detector) lowered p90 error before the blend and the gate were in, and not
+after; it was dropped. The tracker's flipped poses (residuals of 66 and 135 deg seen) drove the
+angular velocity to thousands of deg/s once the process noise was high; a residual over
+45 deg (or 0.15 m) now restarts that half of the filter.
