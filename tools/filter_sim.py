@@ -30,7 +30,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fip.filter import FILTERS, make_filter  # noqa: E402
-from fip.pose import DEFAULT_SIZE, model_corners  # noqa: E402
+from fip.pose_noise import corners_of, gaussian_average  # noqa: E402
 
 TICK_S = 1 / 90
 
@@ -41,23 +41,11 @@ def load(path):
              r.get('kind', 'stereo')) for r in rows]
 
 
-def corners_of(M):
-    return model_corners(DEFAULT_SIZE) @ M[:3, :3].T + M[:3, 3]
-
-
 def truth_at(times, posed, sigma):
     """Gaussian-weighted average of the raw poses around each time (None where too sparse)."""
     t = np.array([p[0] for p in posed])
     C = np.array([corners_of(p[2]) for p in posed])      # (N, 4, 3), averaging corners keeps it simple
-    out = []
-    for x in times:
-        lo, hi = np.searchsorted(t, [x - 2 * sigma, x + 2 * sigma])
-        if hi - lo < 4 or t[lo] > x - sigma or t[hi - 1] < x + sigma:
-            out.append(None)
-            continue
-        w = np.exp(-0.5 * ((t[lo:hi] - x) / sigma) ** 2)
-        out.append((w[:, None, None] * C[lo:hi]).sum(0) / w.sum())
-    return out
+    return [gaussian_average(t, C, x, sigma) for x in times]
 
 
 def simulate(results, params, lead=0.03, hold=0.8, display_ms=20.0, truth_sigma=0.05, filter_class='oneeuro'):
