@@ -161,6 +161,17 @@ class CornerNet:
         return clockwise(corners), prob
 
 
+def _same_screen(a: np.ndarray, b: np.ndarray) -> bool:
+    """Two quads (4, 2) on the same screen: centres within a quarter of a's size, areas 0.6-1.6x."""
+    size = float(np.linalg.norm(a.max(axis=0) - a.min(axis=0)))
+    area_a = abs(cv2.contourArea(a.astype(np.float32)))
+    area_b = abs(cv2.contourArea(b.astype(np.float32)))
+    if size <= 0 or area_a <= 0:
+        return False
+    return (float(np.linalg.norm(a.mean(axis=0) - b.mean(axis=0))) < 0.25 * size
+            and 0.6 < area_b / area_a < 1.6)
+
+
 class HybridScreenNet:
     """Drop-in replacement for ScreenNet: coarse v4 proposal + CornerNet 4-corner refinement.
 
@@ -180,6 +191,7 @@ class HybridScreenNet:
         min_conf: float = 0.95,
         cascade: bool = True,
         whole_image_fallback: bool = False,
+        corners_when_unlit: bool = False,
     ):
         self.coarse_path = coarse_path
         self.corner_path = corner_path
@@ -188,6 +200,7 @@ class HybridScreenNet:
         self.min_area = float(min_area)
         self.cascade = bool(cascade)
         self.whole_image_fallback = bool(whole_image_fallback)
+        self.corners_when_unlit = bool(corners_when_unlit)
 
     def clone(self) -> 'HybridScreenNet':
         return HybridScreenNet(
@@ -198,6 +211,7 @@ class HybridScreenNet:
             min_conf=self.corners.min_conf,
             cascade=self.cascade,
             whole_image_fallback=self.whole_image_fallback,
+            corners_when_unlit=self.corners_when_unlit,
         )
 
     accepts_pred_box = True
@@ -217,7 +231,7 @@ class HybridScreenNet:
             if self.cascade and roi is not None:
                 seg_cands = self.coarse.candidates(img, mask=mask, roi=roi, coarse=coarse, refine=refine)
                 if seg_cands:
-                    return seg_cands
+                    return self._sharpen(seg_cands, img, mask)
             box = pred_box if pred_box is not None else roi
             margin = 1.65 if pred_box is not None else 1.15
             x0, y0, x1, y1 = (float(v) for v in box)
@@ -252,7 +266,7 @@ class HybridScreenNet:
             if seg_found:
                 seg_cands = self._finish(seg_found, img, mask, refine)
                 if seg_cands:
-                    return seg_cands
+                    return self._sharpen(seg_cands, img, mask)
 
         if not self.whole_image_fallback:
             return []
@@ -275,6 +289,30 @@ class HybridScreenNet:
             if q is not None:
                 found.append(q)
         return self._finish(found, img, mask, refine)
+
+    def _sharpen(self, cands: list[Candidate], img: np.ndarray, mask: Optional[np.ndarray]) -> list[Candidate]:
+        """Corners from CornerNet for segmentation candidates whose screen edges can't be
+        found (find_edges: a dark app, glare, fingers on a side): there the corners are the
+        mask outline's, several px off, and stereo poses of a dark-mode phone failed max_rms
+        (5-60 mrad, 2026-12-15 takes dark-content and twohands-light). Lit screens keep
+        their edge-refined corners (about 1 px). CornerNet's quad replaces the mask's only
+        when it is confident and lies on the same screen (centre within a quarter of its
+        size, area within 0.6-1.6x). Off by default: on the bench it posed more sets (2777 vs
+        2451) but scored worse (19.95 vs 17.65, real-content 24.3 vs 19.3% miss, +10 ms), and
+        on the dark-mode takes it only lifted v6 from 0 to 9% posed (docs/network.md)."""
+        if not self.corners_when_unlit:
+            return cands
+        out = []
+        for c in cands:
+            if find_edges(img, c.corners, half=6.0, min_points=10, min_step=40.0) is None:
+                (x0, y0), (x1, y1) = c.corners.min(axis=0), c.corners.max(axis=0)
+                q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.65)
+                if q is not None and _same_screen(c.corners, q):
+                    cand = ScreenNet._candidate(img, q, mask)
+                    if cand is not None:
+                        c = cand
+            out.append(c)
+        return out
 
     @staticmethod
     def _finish(quads: list[np.ndarray], img: np.ndarray, mask: Optional[np.ndarray], refine: bool) -> list[Candidate]:

@@ -193,3 +193,32 @@ ticks (8%), the moments with the screen uncovered. The corner nets roughly doubl
 posed sets there (195 to ~500), but those extra poses fall where there is no truth to
 score them. Neither the 45-degree recall of v7 nor finger occlusion is measured by this
 bench; it needs truth for the covered moments (live test, or ground truth from the phone).
+
+## Dark-mode phone in front of a laptop (2026-12-15 night)
+
+Live test 15: "as soon as the screen isn't white it stops working" and the overlay
+"dances" in two hands. Three takes with the phone in **dark mode** (white text on black),
+the user half-lying with the laptop and monitors (also dark text) behind the phone:
+`20261215-011622-twohands-light` (both hands, landscape and portrait),
+`20261215-011807-dark-content` (dark app or video, one hand then two),
+`20261215-011908-still-desk-type` (phone still on the lap/desk, typing). Replayed with
+v4 + `corners-v7-peaks-large` (every 2nd set, /tmp/fip_stage.py-style stage counts):
+
+| segmentation | twohands posed | dark-content posed | still posed |
+|---|---|---|---|
+| v4 (`screen.onnx`) | 31 / 901 | 0 / 901 | 0 / 902 |
+| v6, v5, MobileNetV3 | 31-53 / 901 | 0 / 901 | 0 / 902 |
+| v6 + CornerNet corners on unlit candidates (`corners_when_unlit`) | 41 / 451 | 40 / 451 | 0 / 451 |
+
+Where it fails, stage by stage (v6): the mask finds the phone in one or both cameras in
+40-55% of sets (v4 hardly ever: its probability maps miss the dark-mode phone, v5/v6/
+MobileNetV3 segment it), but the quads in the two cameras don't match: ray miss 10-34 mm,
+stereo rms 26-64 mrad (gate 4 mrad), scale 0.7-0.8, because the phone overlaps the
+laptop's dark-text screen in the image and the quad takes part of the phone or both. The
+lit-quad edge refinement needs a bright screen, so the corners stay the mask's.
+`corners_when_unlit` (CornerNet's quad for candidates whose edges are not found) is in
+`HybridScreenNet` but off: on the 7-take bench it scored 19.95 against 17.65 (more posed
+sets, 2777 vs 2451, but real-content 24.3% vs 19.3% miss and +10 ms), and with v6 it made
+false poses on the no-phone takes (score 192). The lever is training data of this scene:
+a dark-mode phone over dark-text screens, two hands, and no-phone negatives with the
+laptop and monitors showing dark text.
