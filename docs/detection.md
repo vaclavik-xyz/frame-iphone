@@ -319,3 +319,89 @@ be acquired; none was in these takes.
 
 Still open: the phone in the hand with ordinary (home screen, dark) content (no take of it
 yet), the card wandering 1-2 cm with head turns (docs/measurements.md), and dark screens.
+
+### Refining the network's corners side by side (2026-12-15, not enabled)
+
+The drawn overlay tilts and shakes; the tracker's poses jitter 1.4-3 degrees frame to frame,
+mostly tilt, and with a 6 cm baseline half a pixel of corner error is about 3 degrees.
+`HybridScreenNet` / `ScreenNet` move a network quad onto the screen's edges only when all four
+sides show a bright-to-dark step (`find_edges`, 40 grey levels in 10 of 16 profiles). Tried:
+refine each side that shows it on its own and keep the network's line for the others
+(`fip.detect.refine_sides`, `edges='partial'`). All numbers below are measured on the Frame
+(net v4 + `corners-v7-peaks-large`, `lit=false`), positive takes of `bench/takes.json`.
+
+**How often the old rule applies** (`tools/edge_stats.py`, every set, per candidate; mask =
+the segmentation network's quads, corner = CornerNet's):
+
+| take | mask: all four sides | corner: all four sides | sides refinable on their own (corner, 0/1/2/3/4) |
+|---|---|---|---|
+| real-content | 65% | 20% | 51 / 112 / 75 / 11 / 62 |
+| flash (>= 1100) | 50% | 23% | 27 / 30 / 12 / 1 / 21 |
+| inhand-desk (>= 300) | 91% | 100% | - |
+| free-apps 2314 | 35% | 4% | 307 / 70 / 9 / 0 / 18 |
+| free-apps 0118 | 73% | 71% | 10 / 19 / 14 / 3 / 111 |
+
+**Which edge** (profiles across every side of 2907 candidates, every 2nd set): of the 2735
+sides that fail the step, 144 show a weaker but straight bright-to-dark line and 26 a
+dark-to-bright one (the phone's IR-lit body outside a dark bezel); the rest show no straight
+edge at all (finger, content up to the edge). So the polarity-agnostic edge adds almost
+nothing, and `refine_sides` keeps `find_edges`' edge (and its result where all four sides
+pass), which keeps the refined sides consistent with the all-four ones. On candidates where
+all four pass, the network's sides are 1.3 px (corner) and 2.2 px (mask) rms from the edge,
+and refining 1/2/3 of the four sides (the others from the network) brings the corners to
+1.65/1.17/0.59 px (corner, from 2.03) and 1.45/1.02/0.52 px (mask, from 1.80) of the
+all-four result. Guard: a side's line is kept only with 10 crossings within 1 px, rms under
+0.5 px and both ends within 4 px of the network's side; 4-8% of the sides' ends on all-four
+candidates move further than that. Synthetic tests (`tests/test_refine_sides.py`): dark UI
+end, finger across a side, glare, and a finger lying along a side (never taken beyond 4 px).
+
+**Raw pose noise** (`fip.pose_noise`, no labels: each pose against a Gaussian-weighted
+straight-line fit of its neighbours, sigma 50 ms; `edge_stats.py --compare`, over the sets
+every variant posed; median / p90):
+
+| take | residual mm: all four / partial / partial, no mask shift / corner quads only | tilt deg (same order) |
+|---|---|---|
+| real-content | 2.91/8.57, 2.87/7.27, 2.88/8.11, 2.77/7.94 | 1.54/5.49, 1.58/5.01, 1.59/5.21, 1.62/5.09 |
+| flash | 2.97/14.5, 2.46/10.3, 2.63/9.13, 2.53/8.70 | 1.64/11.5, 1.46/6.20, 1.57/6.92, 1.44/4.92 |
+| inhand-desk | 1.53/4.81, 1.53/4.87, 1.52/4.82, 1.53/4.81 | 1.04/3.25, 1.06/3.46, 1.06/3.28, 1.04/3.25 |
+| free-apps 2314 | 4.36/11.5, 3.86/10.1, 3.71/9.77, 4.13/11.1 | 2.53/9.13, 2.45/7.42, 2.46/7.22, 2.50/8.10 |
+| free-apps 0118 | 1.48/4.26, 1.47/4.66, 1.48/4.27, 1.45/4.26 | 1.00/3.35, 0.99/3.62, 0.96/3.50, 0.98/3.37 |
+
+Frame-to-frame normal change hardly moves (pooled median 1.42 -> 1.31-1.34 deg). "Partial"
+first moved the mask's unrefined sides 0.9 px inwards (the mask's median offset from the
+edge); that made free-apps 0118 worse (p90 4.26 -> 4.66 mm, 31 sets fewer posed), and without
+it 0118 is back where it was, so the shift is gone. Against the takes' labels (lit moments
+only), the raw poses' corner error is the same or a little lower (real-content median / p90
+1.32 / 4.43 mm all four, 1.19 / 4.21 mm partial without the shift; other takes within
+0.1 mm).
+
+**Overlay benchmark** (`tools/bench.py --set net=models/screen.onnx --corners
+models/corners-v7-peaks-large.onnx --set lit=false --set live.hold=0.8`, Kalman filter):
+
+| variant | score | real-content | flash | inhand-desk | free-apps 2314 | free-apps 0118 (shown) | shake p90 | flips |
+|---|---|---|---|---|---|---|---|---|
+| all four (today), run 1 / run 2 | **17.71 / 17.71** | 19.3 / 19.2 | 27.2 / 27.2 | 16.4 / 16.5 | 13.8 / 13.8 | 12.6 / 12.4 (95.7%) | 1.36 | 0 |
+| partial, mask shift 0.9 px | 18.22 | 20.2 | 26.8 | 16.8 | 12.6 | 13.5 (94.1%) | 1.32 | 4 |
+| partial, no mask shift | 18.16 | 20.1 | 27.2 | 16.7 | 13.3 | 12.6 (95.7%) | 1.34 | 2 |
+| partial for the corner quads only | 18.06 | 19.8 | 27.6 | 16.4 | 14.0 | 13.1 (95.7%) | 1.31 | 0 |
+| `--step-ms 30`: all four / partial with shift | 18.34 / 18.79 | 20.4 / 21.1 | 27.2 / 27.2 | 16.5 / 16.8 | 14.0 / 12.8 | 12.8 / 14.4 | 1.42 / 1.37 | 0 / 4 |
+
+(miss % per take; 0 false shows in every run.) The repeat of today's code gave the same score
+to 0.01, so the 0.35-0.5 points are real; with a fixed step time the gap stays (0.45), so it
+is not the refinement's time. The refinement call itself took 0.7-1.2 ms median per
+candidate with the old rule and 1.0-1.2 ms with partial refinement without the shift (in the
+tracker's two-camera thread pool, which inflates both); the bench's median step time moved
+by 0-6 ms per take (free-apps 2314 most), which the `--step-ms 30` runs take out.
+
+**Decision**: not enabled (`edges='all4'` stays the default in `ScreenNet`, `HybridScreenNet`,
+so `fip.live` and the bench are unchanged). Partial refinement lowers the raw poses' noise
+where the old rule fails (flash p90 residual -29-40%, tilt p90 -40-57%; free-apps 2314
+-4-15%) and does not hurt them against the labels, yet every variant misses more on the
+benchmark and two produced flips. Why is open (**unverified**): the poses it changes are
+mostly where there is no truth (dark or covered screens), so the cost shows up through the
+Kalman filter's state at the labelled moments, or through the tracker accepting poses it
+refused before (free-apps 2314: 438 -> 495-512 posed sets). Worth checking before trying it
+again: which ticks become misses (`fip.bench` per-tick output), and the flips' sets.
+`tools/edge_stats.py --edges partial` and `--mask-edges` reproduce the measurements; the
+`--step-ms 30` runs of the two variants without the mask shift were lost when the Frame went
+offline.
