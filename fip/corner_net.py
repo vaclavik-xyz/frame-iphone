@@ -17,8 +17,8 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .detect import Candidate, clockwise, find_edges
-from .screen_net import NET_LEVEL, ScreenNet
+from .detect import Candidate, clockwise
+from .screen_net import NET_LEVEL, ScreenNet, refine_quad
 
 CROP_SIZE = 256
 DEFAULT_CORNER_MODEL = os.path.join(
@@ -192,10 +192,12 @@ class HybridScreenNet:
         cascade: bool = True,
         whole_image_fallback: bool = False,
         corners_when_unlit: bool = False,
+        edges: str = 'all4',
     ):
         self.coarse_path = coarse_path
         self.corner_path = corner_path
-        self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area)
+        self.coarse = ScreenNet(coarse_path, threshold=coarse_thresh, min_area=min_area, edges=edges)
+        self.edges = edges
         self.corners = CornerNet(corner_path, min_conf=min_conf)
         self.min_area = float(min_area)
         self.cascade = bool(cascade)
@@ -212,6 +214,7 @@ class HybridScreenNet:
             cascade=self.cascade,
             whole_image_fallback=self.whole_image_fallback,
             corners_when_unlit=self.corners_when_unlit,
+            edges=self.edges,
         )
 
     accepts_pred_box = True
@@ -249,7 +252,7 @@ class HybridScreenNet:
                         q2, _ = self.corners.predict_in_box(img, qx0, qy0, qx1, qy1, margin=1.65)
                         if q2 is not None:
                             q = q2
-                    return self._finish([q], img, mask, refine)
+                    return self._finish([q], img, mask, refine, self.edges, 'corner')
             return []
 
         # Whole-image pass: run v4 once at coarse scale (1/4, ~5 ms)
@@ -264,7 +267,7 @@ class HybridScreenNet:
                 fine = self.coarse._quads(self.coarse.prob(img[lo[1]:hi[1], lo[0]:hi[0]]), self.min_area)
                 seg_found.append(max(fine, key=lambda f: f[2])[0] + lo if fine else c)
             if seg_found:
-                seg_cands = self._finish(seg_found, img, mask, refine)
+                seg_cands = self._finish(seg_found, img, mask, refine, self.edges, 'mask')
                 if seg_cands:
                     return self._sharpen(seg_cands, img, mask)
 
@@ -288,7 +291,7 @@ class HybridScreenNet:
             q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.65)
             if q is not None:
                 found.append(q)
-        return self._finish(found, img, mask, refine)
+        return self._finish(found, img, mask, refine, self.edges, 'corner')
 
     def _sharpen(self, cands: list[Candidate], img: np.ndarray, mask: Optional[np.ndarray]) -> list[Candidate]:
         """Corners from CornerNet for segmentation candidates whose screen edges can't be
@@ -315,13 +318,14 @@ class HybridScreenNet:
         return out
 
     @staticmethod
-    def _finish(quads: list[np.ndarray], img: np.ndarray, mask: Optional[np.ndarray], refine: bool) -> list[Candidate]:
+    def _finish(quads: list[np.ndarray], img: np.ndarray, mask: Optional[np.ndarray], refine: bool,
+                edges: str = 'all4', source: str = 'corner') -> list[Candidate]:
+        """Candidates from quads, their sides moved onto the screen's edges (refine_quad;
+        source: 'mask' for the segmentation network's quads, 'corner' for CornerNet's)."""
         out: list[Candidate] = []
         for corners in quads:
             if refine:
-                edges = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0)
-                if edges is not None:
-                    corners = edges
+                corners = refine_quad(img, corners, edges, source)
             cand = ScreenNet._candidate(img, corners, mask)
             if cand is not None:
                 out.append(cand)

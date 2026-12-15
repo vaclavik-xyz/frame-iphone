@@ -127,43 +127,44 @@ def refine_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: in
     return corners if out is None else out
 
 
-def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int = 16,
-               min_points: int = 5, min_step: float = 20.0):
-    """Like refine_edges, but None unless all four sides were found: at least min_points of
-    the n profiles across each side step down by min_step or more from inside to outside."""
-    c = clockwise(corners.astype(float))
-    centre = c.mean(axis=0)
+def _side_points(img: np.ndarray, a: np.ndarray, b: np.ndarray, centre: np.ndarray,
+                 steps: np.ndarray, n: int, min_step: float):
+    """Half-level crossings across the side a-b: (points (k,2), outward unit normal). A
+    profile counts where it steps down from inside to outside by min_step or more."""
+    u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+    nrm = np.array([u[1], -u[0]])
+    if (centre - a) @ nrm > 0:
+        nrm = -nrm                             # outward
+    # all n profiles of this side at once: rows = profiles, columns = steps outward
+    p0 = a[None] + np.linspace(0.2, 0.8, n)[:, None] * (b - a)[None]               # (n,2)
+    xy = (p0[:, None, :] + steps[None, :, None] * nrm[None, None, :]).astype(np.float32)
+    prof = cv2.remap(img, xy[..., 0], xy[..., 1], cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE).astype(float)                    # (n, m)
+    q = prof.shape[1] // 4
+    inside = np.median(prof[:, :q], axis=1)
+    outside = np.median(prof[:, -q:], axis=1)
+    mid = (inside + outside) / 2
+    cross = (prof[:, :-1] >= mid[:, None]) & (prof[:, 1:] < mid[:, None])            # (n, m-1)
+    dist = np.where(cross, np.abs(steps[None, :-1]), np.inf)
+    j = np.argmin(dist, axis=1)
+    good = (inside - outside >= min_step) & np.isfinite(dist[np.arange(n), j])
+    pts = []
+    for i in np.nonzero(good)[0]:
+        jj = j[i]
+        s0 = steps[jj] + (prof[i, jj] - mid[i]) / (prof[i, jj] - prof[i, jj + 1]) * (steps[jj + 1] - steps[jj])
+        pts.append(p0[i] + s0 * nrm)
+    return np.array(pts, np.float64).reshape(-1, 2), nrm
+
+
+def _profile_steps(c: np.ndarray, half: float) -> tuple[float, np.ndarray]:
     sides = np.linalg.norm(c - np.roll(c, -1, axis=0), axis=1)
     half = float(min(half, max(3.0, sides.min() / 3)))
-    steps = np.linspace(-half, half, int(4 * half) + 1)
-    lines = []
-    for k in range(4):
-        a, b = c[k], c[(k + 1) % 4]
-        u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
-        nrm = np.array([u[1], -u[0]])
-        if (centre - a) @ nrm > 0:
-            nrm = -nrm                             # outward
-        # all n profiles of this side at once: rows = profiles, columns = steps outward
-        p0 = a[None] + np.linspace(0.2, 0.8, n)[:, None] * (b - a)[None]               # (n,2)
-        xy = (p0[:, None, :] + steps[None, :, None] * nrm[None, None, :]).astype(np.float32)
-        prof = cv2.remap(img, xy[..., 0], xy[..., 1], cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_REPLICATE).astype(float)                    # (n, m)
-        q = prof.shape[1] // 4
-        inside = np.median(prof[:, :q], axis=1)
-        outside = np.median(prof[:, -q:], axis=1)
-        mid = (inside + outside) / 2
-        cross = (prof[:, :-1] >= mid[:, None]) & (prof[:, 1:] < mid[:, None])            # (n, m-1)
-        dist = np.where(cross, np.abs(steps[None, :-1]), np.inf)
-        j = np.argmin(dist, axis=1)
-        good = (inside - outside >= min_step) & np.isfinite(dist[np.arange(n), j])
-        pts = []
-        for i in np.nonzero(good)[0]:
-            jj = j[i]
-            s0 = steps[jj] + (prof[i, jj] - mid[i]) / (prof[i, jj] - prof[i, jj + 1]) * (steps[jj + 1] - steps[jj])
-            pts.append(p0[i] + s0 * nrm)
-        if len(pts) < min_points:
-            return None
-        lines.append(cv2.fitLine(np.array(pts, np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel())
+    return half, np.linspace(-half, half, int(4 * half) + 1)
+
+
+def _all_four(c: np.ndarray, pts: list, half: float):
+    """find_edges' result from each side's crossings, or None."""
+    lines = [cv2.fitLine(p.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel() for p in pts]
     out = []
     for k in range(4):
         q = _line_intersect(lines[k - 1], lines[k])
@@ -174,6 +175,106 @@ def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int 
     if np.max(np.linalg.norm(out - c, axis=1)) > half * 1.5:
         return None
     return clockwise(out)
+
+
+def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int = 16,
+               min_points: int = 5, min_step: float = 20.0):
+    """Like refine_edges, but None unless all four sides were found: at least min_points of
+    the n profiles across each side step down by min_step or more from inside to outside."""
+    c = clockwise(corners.astype(float))
+    centre = c.mean(axis=0)
+    half, steps = _profile_steps(c, half)
+    pts = []
+    for k in range(4):
+        p, _ = _side_points(img, c[k], c[(k + 1) % 4], centre, steps, n, min_step)
+        if len(p) < min_points:
+            return None
+        pts.append(p)
+    return _all_four(c, pts, half)
+
+
+@dataclass
+class EdgeFit:
+    """refine_sides' result: the corners, which sides were moved onto an edge, and how
+    ('all4': find_edges' result; 'partial': some sides; 'none': the input corners)."""
+    corners: np.ndarray
+    sides: tuple
+    path: str
+
+
+def refine_sides(img: np.ndarray, corners: np.ndarray, half: float = 6.0, n: int = 16,
+                 min_points: int = 10, min_step: float = 40.0, max_shift: float = 4.0,
+                 inlier_px: float = 1.0, max_rms: float = 0.5) -> EdgeFit:
+    """Move each side of a network's quad onto the screen's edge where that side shows one.
+
+    Where all four sides show the step find_edges needs, its result is returned unchanged
+    (path 'all4'). Otherwise each side on its own: its half-level crossings (the same edge
+    as find_edges: brighter inside, a step of min_step or more, at least min_points of the n
+    profiles) are fitted with a line, kept only if
+
+    - at least min_points crossings lie within inlier_px of it and their rms is under
+      max_rms px (a finger or glare across part of the side breaks the line), and
+    - it lies within max_shift px of the input side at both ends (a finger lying along the
+      side further in than that is refused; on screens where all four sides refine, 4-8% of
+      the sides' ends move more than 4 px, docs/detection.md).
+
+    The other sides keep the input's line. Corners are the intersections of adjacent lines.
+    The profiles' choice of edge (a bright-to-dark step, not the strongest gradient of either
+    sign) is measured in docs/detection.md: dark-to-bright edges were almost never there.
+    Not used by default (edges='all4' in the nets): on the overlay benchmark it scored
+    worse, though the raw poses were less noisy (docs/detection.md)."""
+    c = clockwise(corners.astype(float))
+    centre = c.mean(axis=0)
+    half, steps = _profile_steps(c, half)
+    pts = [_side_points(img, c[k], c[(k + 1) % 4], centre, steps, n, min_step) for k in range(4)]
+    if all(len(p) >= min_points for p, _ in pts):
+        out = _all_four(c, [p for p, _ in pts], half)
+        if out is not None:
+            return EdgeFit(out, (True,) * 4, 'all4')
+    lines, sides = [], []
+    for k in range(4):
+        a, b = c[k], c[(k + 1) % 4]
+        p, nrm = pts[k]
+        line = None
+        if len(p) >= min_points:
+            vx, vy, x0, y0 = cv2.fitLine(p.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+            res = np.abs((p[:, 0] - x0) * vy - (p[:, 1] - y0) * vx)
+            inl = p[res <= inlier_px]
+            if len(inl) >= min_points:
+                vx, vy, x0, y0 = cv2.fitLine(inl.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+                rms = float(np.sqrt(np.mean(((inl[:, 0] - x0) * vy - (inl[:, 1] - y0) * vx) ** 2)))
+                # the fitted line's offset from the input side, along its normal, at both ends
+                d = [_offset_along(np.array([x0, y0]), np.array([vx, vy]), e, nrm) for e in (a, b)]
+                if rms <= max_rms and all(x is not None and abs(x) <= max_shift for x in d):
+                    line = np.array([vx, vy, x0, y0])
+        sides.append(line is not None)
+        if line is None:
+            u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+            line = np.array([u[0], u[1], a[0], a[1]])
+        lines.append(line)
+    if not any(sides):
+        return EdgeFit(c, (False,) * 4, 'none')
+    out = []
+    for k in range(4):
+        q = _line_intersect(lines[k - 1], lines[k])
+        if q is None:
+            return EdgeFit(c, (False,) * 4, 'none')
+        out.append(q)
+    out = np.array(out)
+    # two lines each within max_shift of the input move their corner by more only at a
+    # sharp angle; refuse that rather than extrapolate
+    if np.max(np.linalg.norm(out - c, axis=1)) > 2.5 * max_shift:
+        return EdgeFit(c, (False,) * 4, 'none')
+    return EdgeFit(clockwise(out), tuple(sides), 'partial')
+
+
+def _offset_along(p0: np.ndarray, v: np.ndarray, e: np.ndarray, nrm: np.ndarray):
+    """Signed distance s along nrm from e to the line p0 + t v (None if parallel to nrm)."""
+    # e + s nrm = p0 + t v  ->  [nrm, -v] [s, t]^T = p0 - e
+    A = np.array([[nrm[0], -v[0]], [nrm[1], -v[1]]])
+    if abs(np.linalg.det(A)) < 1e-9:
+        return None
+    return float(np.linalg.solve(A, p0 - e)[0])
 
 
 def find_candidates(img: np.ndarray, mask: np.ndarray | None = None, roi=None,

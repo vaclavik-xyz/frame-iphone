@@ -15,20 +15,36 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .detect import Candidate, find_edges, fit_quad
+from .detect import Candidate, find_edges, fit_quad, refine_sides
 
 NET_LEVEL = -1     # Candidate.level of the network's candidates (lit-quad ones carry their threshold; _cross uses 0)
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'models', 'screen.onnx')
+EDGES = ('all4', 'partial')
+
+
+def refine_quad(img: np.ndarray, corners: np.ndarray, edges: str = 'all4', source: str = 'mask') -> np.ndarray:
+    """A network quad's corners moved onto the screen's edges. 'all4': only where all four
+    sides are a clear step (find_edges), else unchanged; 'partial': each side that is one
+    (refine_sides; worse on the overlay benchmark, docs/detection.md). source: the network
+    the quad came from, 'mask' (segmentation) or 'corner' (CornerNet); tools/edge_stats.py
+    counts by it."""
+    if edges == 'all4':
+        out = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0)
+        return corners if out is None else out
+    return refine_sides(img, corners, half=6.0, min_points=10, min_step=40.0).corners
 
 
 class ScreenNet:
-    def __init__(self, path: str = DEFAULT_MODEL, threshold: float = 0.5, min_area: float = 250.0):
+    def __init__(self, path: str = DEFAULT_MODEL, threshold: float = 0.5, min_area: float = 250.0,
+                 edges: str = 'all4'):
+        if edges not in EDGES:
+            raise ValueError(f'edges must be one of {EDGES}, got {edges!r}')
         self.path = path
         self.net = cv2.dnn.readNetFromONNX(path)
-        self.threshold, self.min_area = threshold, min_area
+        self.threshold, self.min_area, self.edges = threshold, min_area, edges
 
     def clone(self) -> 'ScreenNet':
-        return ScreenNet(self.path, threshold=self.threshold, min_area=self.min_area)
+        return ScreenNet(self.path, threshold=self.threshold, min_area=self.min_area, edges=self.edges)
 
     def prob(self, img: np.ndarray, scale: float = 1.0) -> np.ndarray:
         """Probability of the display per pixel of img resized by scale (that size)."""
@@ -61,9 +77,9 @@ class ScreenNet:
     def candidates(self, img: np.ndarray, mask: Optional[np.ndarray] = None, roi=None,
                    coarse: float = 0.25, window_px: int = 24, refine: bool = True) -> list[Candidate]:
         """Display candidates in a grey camera image (optionally only inside roi = (x0, y0,
-        x1, y1) and the lens mask). refine: where the screen is lit and all four sides are a
-        clear step down to the surroundings, the corners are moved onto those edges
-        (``find_edges``, as the lit-quad detector does); elsewhere the mask's stay."""
+        x1, y1) and the lens mask). refine: the sides that are a clear step down to the
+        surroundings are moved onto those edges (``refine_quad``; with edges='all4' only
+        when all four are, as the lit-quad detector does)."""
         x0 = y0 = 0
         sub = img
         if roi is not None:
@@ -94,9 +110,7 @@ class ScreenNet:
         out = []
         for corners in found:
             if refine:
-                edges = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0)
-                if edges is not None:
-                    corners = edges
+                corners = refine_quad(img, corners, self.edges, 'mask')
             cand = self._candidate(img, corners, mask)
             if cand is not None:
                 out.append(cand)
