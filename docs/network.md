@@ -202,12 +202,12 @@ the user half-lying with the laptop and monitors (also dark text) behind the pho
 `20261215-011622-twohands-light` (both hands, landscape and portrait),
 `20261215-011807-dark-content` (dark app or video, one hand then two),
 `20261215-011908-still-desk-type` (phone still on the lap/desk, typing). Replayed with
-v4 + `corners-v7-peaks-large` (every 2nd set, /tmp/fip_stage.py-style stage counts):
+v4 + `corners-v7-peaks-large` (all sets; the last row every 2nd set):
 
 | segmentation | twohands posed | dark-content posed | still posed |
 |---|---|---|---|
 | v4 (`screen.onnx`) | 31 / 901 | 0 / 901 | 0 / 902 |
-| v6, v5, MobileNetV3 | 31-53 / 901 | 0 / 901 | 0 / 902 |
+| v6 / v5 / MobileNetV3 | 67 / 30 / 53 of 901 | 0 / 901 | 0 / 902 |
 | v6 + CornerNet corners on unlit candidates (`corners_when_unlit`) | 41 / 451 | 40 / 451 | 0 / 451 |
 
 Where it fails, stage by stage (v6): the mask finds the phone in one or both cameras in
