@@ -193,13 +193,12 @@ def main():
     # ---- 2. temporal agreement
     idx = sorted(per)
     anchors: dict[int, tuple] = {}
-    for i in idx:
+    for k_i, i in enumerate(idx):
         best = None
+        nb = [j for j in idx[max(0, k_i - 40):k_i + 41] if j != i and abs(times[j] - times[i]) <= 0.25e9]
         for W, rms, sc in per[i]:
             sup = 0
-            for j in idx:
-                if j == i or abs(times[j] - times[i]) > 0.25e9:
-                    continue
+            for j in nb:
                 if any(np.linalg.norm(V[:3, 3] - W[:3, 3]) < 0.02 and _normal_angle(V, W) < 12 for V, _, _ in per[j]):
                     sup += 1
             if sup >= a.support and (best is None or (sup, -rms) > (best[3], -best[1])):
@@ -225,9 +224,14 @@ def main():
             return anchors[min(after)][0]
         return None
 
+    fresh = set(anchors)
     for rnd in range(4):
         added = 0
-        order = [i for i in range(0, n, a.every) if i not in anchors and heads[i] is not None]
+        # only sets near anchors added in the round before (all anchors in round 0)
+        fresh_t = sorted(times[j] for j in fresh)
+        near = lambda i: bool(fresh_t) and min(abs(times[i] - t) for t in fresh_t) < 0.4e9  # noqa: E731
+        order = [i for i in range(0, n, a.every) if i not in anchors and heads[i] is not None and near(i)]
+        fresh = set()
         for i in order:
             P = predict(i)
             if P is None:
@@ -256,6 +260,7 @@ def main():
             if ok:
                 W, rms, s = min(ok, key=lambda o: np.linalg.norm(o[0][:3, 3] - P[:3, 3]) + 0.002 * o[1] / 1e-3)
                 anchors[i] = (W, rms, s, 'prop')
+                fresh.add(i)
                 added += 1
         print('pass 3 round %d: +%d  (%d anchors)' % (rnd, added, len(anchors)), flush=True)
         if not added:
