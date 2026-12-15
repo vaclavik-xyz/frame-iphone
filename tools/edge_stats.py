@@ -8,7 +8,9 @@ the positive takes in a take list and reports per take:
 - refinement per candidate, by source (``mask``: the segmentation network's quads,
   ``corner``: the corner network's): how often find_edges finds all four sides (the old
   rule), and how many sides refine_sides moves onto an edge (whichever --edges is used);
-- the refinement's own time per candidate (ms, the call the nets make);
+- the refinement's own time per candidate (ms, the call the nets make); the step time
+  printed includes this tool's extra find_edges/refine_sides calls per candidate, so it
+  is not the tracker's latency (tools/bench.py measures that);
 - the raw poses' noise (fip.pose_noise): residual from the Gaussian average of the
   neighbouring poses (mm), tilt against it and frame-to-frame normal change (degrees).
 
@@ -131,7 +133,7 @@ def _f(v, spec='.2f'):
 def _line(name, m) -> str:
     r = m['refine'].get('all', {})
     n = m['noise']
-    parts = [f"{name[:44]:44s} posed {m['posed']}/{m['sets']}  step {_f(m['step_ms']['median'], '.1f')} ms"]
+    parts = [f"{name[:44]:44s} posed {m['posed']}/{m['sets']}  step incl. diagnostics {_f(m['step_ms']['median'], '.1f')} ms"]
     for src in ('mask', 'corner'):
         s = m['refine'].get(src)
         if s:
