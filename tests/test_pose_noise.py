@@ -43,3 +43,9 @@ def test_gaps_are_not_bridged():
     t[75:] += 5.0                       # two stretches 5 s apart
     n = pose_noise(t, Ms)
     assert n['step_deg']['n'] == len(t) - 2
+
+
+def test_recordings_at_15_sets_a_second_are_scored():
+    t, Ms = _poses(rot_deg=1.0, hz=15.0)
+    n = pose_noise(t, Ms)
+    assert n['scored'] > 0.9 * len(t)

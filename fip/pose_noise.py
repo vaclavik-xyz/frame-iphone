@@ -19,14 +19,14 @@ def corners_of(M: np.ndarray, size=DEFAULT_SIZE) -> np.ndarray:
 
 
 def gaussian_average(t: np.ndarray, C: np.ndarray, x: float, sigma: float, exclude: int | None = None,
-                     linear: bool = False):
-    """Gaussian-weighted average of C (N, ...) at time x over the samples within 2 sigma, or
-    None where they are too sparse: fewer than 4, or none on one side beyond sigma.
+                     linear: bool = False, reach: float = 2.0):
+    """Gaussian-weighted average of C (N, ...) at time x over the samples within reach sigma,
+    or None where they are too sparse: fewer than 4, or none on one side beyond sigma.
     exclude: an index left out (a pose's own residual is measured against its neighbours).
     linear: a Gaussian-weighted straight-line fit through the samples, read at x, instead of
     their mean: unbiased under steady motion when the samples are not symmetric about x
     (a pose missing on one side moves the plain average by speed x the imbalance)."""
-    lo, hi = np.searchsorted(t, [x - 2 * sigma, x + 2 * sigma])
+    lo, hi = np.searchsorted(t, [x - reach * sigma, x + reach * sigma])
     idx = np.arange(lo, hi)
     if exclude is not None:
         idx = idx[idx != exclude]
@@ -73,7 +73,8 @@ def pose_noise(t_s, worlds, sigma: float = 0.05, max_step_s: float = 0.1, size=D
     C = np.array([corners_of(M, size) for M in Ms]) if Ms else np.zeros((0, 4, 3))
     res, tilt, step = [], [], []
     for i in range(len(t)):
-        S = gaussian_average(t, C, t[i], sigma, exclude=i, linear=True)
+        # reach 3 sigma: at 15 sets a second (the recordings) 2 sigma holds only two neighbours
+        S = gaussian_average(t, C, t[i], sigma, exclude=i, linear=True, reach=3.0)
         if S is not None:
             res.append(float(np.linalg.norm(C[i] - S, axis=1).mean() * 1000))
             tilt.append(_angle_deg(_normal(C[i]), _normal(S)))
