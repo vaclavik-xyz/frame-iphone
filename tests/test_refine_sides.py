@@ -167,9 +167,15 @@ def test_no_edge_anywhere_keeps_the_corners():
     assert fit.path == 'none' and np.allclose(fit.corners, clockwise(q))
 
 
-def test_unrefined_sides_move_inwards_by_the_mask_offset():
-    big, truth = phone(lambda b, c, s, a: _fill(b, _rect(c, s, a), 22))
+def test_the_nets_keep_the_all_four_rule_by_default():
+    # partial refinement scored worse on the overlay benchmark (docs/detection.md): opt-in only
+    from fip.corner_net import HybridScreenNet
+    from fip.screen_net import ScreenNet, refine_quad
+    import inspect
+    assert inspect.signature(ScreenNet.__init__).parameters['edges'].default == 'all4'
+    assert inspect.signature(HybridScreenNet.__init__).parameters['edges'].default == 'all4'
+    big, truth = phone(lambda b, c, s, a: _fill(b, _along(c, s, a, 0.7, 1.0, 0.0, 1.0), 30))
     img = small(big)
-    fit = refine_sides(img, truth, unrefined_shift=0.9)
-    shrunk = clockwise(_rect((250, 200), (150 - 1.8, 70 - 1.8), 17))
-    assert np.allclose(fit.corners, shrunk, atol=1e-6)
+    q = noisy(truth, np.random.default_rng(5))
+    assert np.array_equal(refine_quad(img, q), q)            # old rule: no side refined
+    assert not np.array_equal(refine_quad(img, q, 'partial'), q)

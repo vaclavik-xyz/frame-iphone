@@ -196,8 +196,7 @@ def find_edges(img: np.ndarray, corners: np.ndarray, half: float = 10.0, n: int 
 @dataclass
 class EdgeFit:
     """refine_sides' result: the corners, which sides were moved onto an edge, and how
-    ('all4': find_edges' result; 'partial': some sides; 'none': no side, the input's lines
-    moved by unrefined_shift)."""
+    ('all4': find_edges' result; 'partial': some sides; 'none': the input corners)."""
     corners: np.ndarray
     sides: tuple
     path: str
@@ -205,8 +204,7 @@ class EdgeFit:
 
 def refine_sides(img: np.ndarray, corners: np.ndarray, half: float = 6.0, n: int = 16,
                  min_points: int = 10, min_step: float = 40.0, max_shift: float = 4.0,
-                 inlier_px: float = 1.0, max_rms: float = 0.5,
-                 unrefined_shift: float = 0.0) -> EdgeFit:
+                 inlier_px: float = 1.0, max_rms: float = 0.5) -> EdgeFit:
     """Move each side of a network's quad onto the screen's edge where that side shows one.
 
     Where all four sides show the step find_edges needs, its result is returned unchanged
@@ -220,11 +218,11 @@ def refine_sides(img: np.ndarray, corners: np.ndarray, half: float = 6.0, n: int
       side further in than that is refused; on screens where all four sides refine, 4-8% of
       the sides' ends move more than 4 px, docs/detection.md).
 
-    The other sides keep the input's line, moved inwards by unrefined_shift px (the
-    segmentation mask's outline lies about 0.9 px outside the edge; the corner network's
-    has no measurable offset). Corners are the intersections of adjacent lines. The
-    profiles' choice of edge (a bright-to-dark step, not the strongest gradient of either
-    sign) is measured in docs/detection.md: dark-to-bright edges were almost never there."""
+    The other sides keep the input's line. Corners are the intersections of adjacent lines.
+    The profiles' choice of edge (a bright-to-dark step, not the strongest gradient of either
+    sign) is measured in docs/detection.md: dark-to-bright edges were almost never there.
+    Not used by default (edges='all4' in the nets): on the overlay benchmark it scored
+    worse, though the raw poses were less noisy (docs/detection.md)."""
     c = clockwise(corners.astype(float))
     centre = c.mean(axis=0)
     half, steps = _profile_steps(c, half)
@@ -252,10 +250,9 @@ def refine_sides(img: np.ndarray, corners: np.ndarray, half: float = 6.0, n: int
         sides.append(line is not None)
         if line is None:
             u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
-            p0 = a - unrefined_shift * nrm
-            line = np.array([u[0], u[1], p0[0], p0[1]])
+            line = np.array([u[0], u[1], a[0], a[1]])
         lines.append(line)
-    if not any(sides) and unrefined_shift == 0.0:
+    if not any(sides):
         return EdgeFit(c, (False,) * 4, 'none')
     out = []
     for k in range(4):
@@ -266,9 +263,9 @@ def refine_sides(img: np.ndarray, corners: np.ndarray, half: float = 6.0, n: int
     out = np.array(out)
     # two lines each within max_shift of the input move their corner by more only at a
     # sharp angle; refuse that rather than extrapolate
-    if np.max(np.linalg.norm(out - c, axis=1)) > 2.5 * max_shift + abs(unrefined_shift):
+    if np.max(np.linalg.norm(out - c, axis=1)) > 2.5 * max_shift:
         return EdgeFit(c, (False,) * 4, 'none')
-    return EdgeFit(clockwise(out), tuple(sides), 'partial' if any(sides) else 'none')
+    return EdgeFit(clockwise(out), tuple(sides), 'partial')
 
 
 def _offset_along(p0: np.ndarray, v: np.ndarray, e: np.ndarray, nrm: np.ndarray):

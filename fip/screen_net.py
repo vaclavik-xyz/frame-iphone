@@ -19,24 +19,24 @@ from .detect import Candidate, find_edges, fit_quad, refine_sides
 
 NET_LEVEL = -1     # Candidate.level of the network's candidates (lit-quad ones carry their threshold; _cross uses 0)
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'models', 'screen.onnx')
-EDGES = ('partial', 'all4')
-MASK_SHIFT_PX = 0.9   # the mask's outline lies this far outside the screen's edge (median, docs/detection.md)
+EDGES = ('all4', 'partial')
 
 
-def refine_quad(img: np.ndarray, corners: np.ndarray, edges: str = 'partial', unrefined_shift: float = 0.0) -> np.ndarray:
+def refine_quad(img: np.ndarray, corners: np.ndarray, edges: str = 'all4', source: str = 'mask') -> np.ndarray:
     """A network quad's corners moved onto the screen's edges. 'all4': only where all four
     sides are a clear step (find_edges), else unchanged; 'partial': each side that is one
-    (refine_sides), the others moved inwards by unrefined_shift."""
+    (refine_sides; worse on the overlay benchmark, docs/detection.md). source: the network
+    the quad came from, 'mask' (segmentation) or 'corner' (CornerNet); tools/edge_stats.py
+    counts by it."""
     if edges == 'all4':
         out = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0)
         return corners if out is None else out
-    return refine_sides(img, corners, half=6.0, min_points=10, min_step=40.0,
-                        unrefined_shift=unrefined_shift).corners
+    return refine_sides(img, corners, half=6.0, min_points=10, min_step=40.0).corners
 
 
 class ScreenNet:
     def __init__(self, path: str = DEFAULT_MODEL, threshold: float = 0.5, min_area: float = 250.0,
-                 edges: str = 'partial'):
+                 edges: str = 'all4'):
         if edges not in EDGES:
             raise ValueError(f'edges must be one of {EDGES}, got {edges!r}')
         self.path = path
@@ -110,7 +110,7 @@ class ScreenNet:
         out = []
         for corners in found:
             if refine:
-                corners = refine_quad(img, corners, self.edges, MASK_SHIFT_PX)
+                corners = refine_quad(img, corners, self.edges, 'mask')
             cand = self._candidate(img, corners, mask)
             if cand is not None:
                 out.append(cand)

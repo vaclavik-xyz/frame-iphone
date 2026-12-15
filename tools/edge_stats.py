@@ -42,7 +42,8 @@ from fip.pose_noise import pose_noise  # noqa: E402
 class RefineLog:
     """Wraps screen_net.refine_quad where the nets call it and counts what it did."""
 
-    def __init__(self):
+    def __init__(self, mask_edges=None):
+        self.mask_edges = mask_edges           # experiment: the mask's quads refined another way
         self.lock = threading.Lock()
         self.take = None
         self.rows: dict = collections.defaultdict(list)
@@ -50,16 +51,16 @@ class RefineLog:
     def install(self):
         orig = screen_net.refine_quad
 
-        def wrapped(img, corners, edges='partial', unrefined_shift=0.0):
+        def wrapped(img, corners, edges='all4', source='mask'):
+            if source == 'mask' and self.mask_edges is not None:
+                edges = self.mask_edges
             t0 = time.perf_counter()
-            out = orig(img, corners, edges, unrefined_shift)
+            out = orig(img, corners, edges, source)
             ms = (time.perf_counter() - t0) * 1000
             old = find_edges(img, corners, half=6.0, min_points=10, min_step=40.0) is not None
-            fit = refine_sides(img, corners, half=6.0, min_points=10, min_step=40.0,
-                               unrefined_shift=unrefined_shift)
-            src = 'mask' if unrefined_shift > 0 else 'corner'
+            fit = refine_sides(img, corners, half=6.0, min_points=10, min_step=40.0)
             with self.lock:
-                self.rows[self.take].append((src, old, fit.path, int(sum(fit.sides)), ms))
+                self.rows[self.take].append((source, old, fit.path, int(sum(fit.sides)), ms))
             return out
 
         screen_net.refine_quad = wrapped
@@ -90,7 +91,7 @@ def run(a) -> dict:
     from fip.sources.recording import RecordingSource
     from fip.tracker import PhoneTracker
 
-    log = RefineLog()
+    log = RefineLog(a.mask_edges)
     log.install()
     if a.corners:
         net = HybridScreenNet(a.net, a.corners, edges=a.edges)
@@ -99,7 +100,8 @@ def run(a) -> dict:
     with open(a.takes) as f:
         takes = [t for t in json.load(f)['takes'] if t.get('role', 'positive') == 'positive']
     result = {'params': {'net': a.net, 'corners': a.corners, 'edges': a.edges, 'every': a.every,
-                         'sigma': a.sigma}, 'takes': {}}
+                         'sigma': a.sigma, 'mask_edges': a.mask_edges},
+              'takes': {}}
     for take in takes:
         name = take['name']
         log.take = name
@@ -178,7 +180,9 @@ def main(argv=None):
     ap.add_argument('--takes', default=os.path.join(REPO_ROOT, 'bench', 'takes.json'))
     ap.add_argument('--net', default=os.path.join(REPO_ROOT, 'models', 'screen.onnx'))
     ap.add_argument('--corners', default=None, help='CornerNet ONNX for the ROI cascade (HybridScreenNet)')
-    ap.add_argument('--edges', choices=screen_net.EDGES, default='partial')
+    ap.add_argument('--edges', choices=screen_net.EDGES, default='all4')
+    ap.add_argument('--mask-edges', choices=screen_net.EDGES, default=None,
+                    help='experiment: refinement for the segmentation mask quads only')
     ap.add_argument('--every', type=int, default=1)
     ap.add_argument('--sigma', type=float, default=0.05, help='s, the pose smoother')
     ap.add_argument('--out')
