@@ -1,7 +1,7 @@
 """Sheets of a recording's training labels (tools/nn_labels.py) drawn on its images: the
 outline in green for anchors, yellow for interpolated sets, each in a window around it.
 
-usage: python tools/nn_check.py REC OUT.jpg [--n 12] [--src interp] [--seed 0]
+usage: python tools/nn_check.py REC OUT.jpg [--n 12] [--src interp] [--seed 0] [--labels L.jsonl]
 """
 from __future__ import annotations
 
@@ -25,8 +25,9 @@ def main():
     ap.add_argument('--n', type=int, default=12)
     ap.add_argument('--src')
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--labels', help='labels file (default REC/labels.jsonl)')
     a = ap.parse_args()
-    with open(os.path.join(a.rec, 'labels.jsonl')) as f:
+    with open(a.labels or os.path.join(a.rec, 'labels.jsonl')) as f:
         labs = [json.loads(line) for line in f]
     views = [(lab, k) for lab in labs for k, c in lab['corners'].items()
              if c is not None and (a.src is None or lab['src'] == a.src)]
