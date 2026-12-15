@@ -20,8 +20,13 @@ tools/nn_labels.py finds no anchors. Here the networks propose and geometry deci
 Writes labels.jsonl lines as tools/nn_labels.py does (src "anchor" for 2 and 3,
 "interp" for 4), plus "kind": "net" | "prop" on the anchors.
 
-usage: python tools/dark_labels.py REC --seg A.onnx [B.onnx ...] --corners C.onnx --out L.jsonl
+usage: python tools/dark_labels.py REC|VIEWS --seg A.onnx [B.onnx ...] --corners C.onnx --out L.jsonl
                                    [--every 1] [--max-rms 0.003] [--support 2]
+                                   [--scan 240 340 480 [--torch-corners C.pt]]
+
+REC may be a views directory (tools/views_export.py). --scan adds CornerNet over a grid of
+windows to step 1's pool: needed when the segmentation sees nothing (the dark-mode phone
+over a dark-text laptop screen, 2026-12-15); --torch-corners runs it batched on a GPU.
 """
 from __future__ import annotations
 
@@ -35,12 +40,13 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fip.corner_net import CornerNet  # noqa: E402
+from fip.corner_net import CROP_SIZE, CornerNet, decode_4peaks_numpy, extract_square_crop  # noqa: E402
 from fip.detect import clockwise, fit_quad  # noqa: E402
 from fip.geom import angle_deg, interp_pose  # noqa: E402
 from fip.pose import DEFAULT_SIZE, Pose, stereo_pose  # noqa: E402
 from fip.screen_net import ScreenNet  # noqa: E402
 from fip.sources.recording import RecordingSource  # noqa: E402
+from fip.sources.views import ViewsSource, is_views_dir  # noqa: E402
 from fip.tracker import SIDE, _closest_point  # noqa: E402
 from tools.nn_labels import interpolate, project  # noqa: E402
 
@@ -61,25 +67,98 @@ def _dedupe(quads: list[np.ndarray], tol: float = 1.5) -> list[np.ndarray]:
 
 
 class Proposer:
-    def __init__(self, seg_paths, corner_path, min_conf=0.5):
+    def __init__(self, seg_paths, corner_path, min_conf=0.5, scan_sides=(), torch_corners=None,
+                 scan_conf=0.5):
         self.segs = [ScreenNet(p) for p in seg_paths]
         self.cn = CornerNet(corner_path, min_conf=min_conf)
+        self.scan_sides, self.scan_conf = tuple(scan_sides), scan_conf
+        self.torch = None
+        if torch_corners:
+            import torch
+            from tools.corner_train import CornerNetModel
+            dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+            m = CornerNetModel(pretrained=False, backbone='mbv3_large', out_channels=1)
+            m.load_state_dict(torch.load(torch_corners, map_location=dev, weights_only=True))
+            self.torch = (torch, m.to(dev).eval(), dev)
+
+    def _predict_batch(self, crops):
+        """[(corners_norm or None, presence)] for a list of 256x256 uint8 crops."""
+        if self.torch is None:
+            return [self.cn.predict_crop(c) for c in crops]
+        torch, m, dev = self.torch
+        out = []
+        for k in range(0, len(crops), 256):
+            x = torch.from_numpy(np.stack(crops[k:k + 256]).astype(np.float32)[:, None] / 255.0 - 0.5).to(dev)
+            with torch.no_grad():
+                hm, pr = m(x)
+            hm = hm.float().cpu().numpy()
+            pr = torch.sigmoid(pr.float()).cpu().numpy().ravel()
+            for h, p in zip(hm, pr):
+                out.append((decode_4peaks_numpy(h[0]), float(p)))
+        return out
+
+    def scan(self, img, mask):
+        """CornerNet over a grid of square windows (sides scan_sides, stride 0.3 side) in the
+        lens circle: proposals where the segmentation sees nothing (a dark-mode phone over
+        a dark-text laptop screen). Each hit is looked at again centred on its quad."""
+        if not self.scan_sides:
+            return []
+        H, W = img.shape
+        boxes, crops = [], []
+        for side in self.scan_sides:
+            st = max(16, int(0.3 * side))
+            for cy in range(side // 2, H - side // 4, st):
+                for cx in range(side // 2, W - side // 4, st):
+                    if mask is not None and mask[min(H - 1, cy), min(W - 1, cx)] == 0:
+                        continue
+                    sx0, sy0 = cx - side // 2, cy - side // 2
+                    boxes.append((sx0, sy0, side))
+                    crops.append(extract_square_crop(img, sx0, sy0, side, CROP_SIZE))
+        hits = []
+        for (sx0, sy0, side), (q, p) in zip(boxes, self._predict_batch(crops)):
+            if q is not None and p >= self.scan_conf:
+                hits.append((p, clockwise(q * side + [sx0, sy0])))
+        hits.sort(key=lambda h: -h[0])
+        hits = _dedupe([q for _, q in hits], tol=6.0)[:8]
+        # recentre: margin 1.3 and 1.65 around each hit's quad
+        boxes2, crops2 = [], []
+        for q in hits:
+            (x0, y0), (x1, y1) = q.min(axis=0), q.max(axis=0)
+            for mg in (1.3, 1.65):
+                side = int(round(max(x1 - x0, y1 - y0, 16) * mg))
+                sx0, sy0 = int(round((x0 + x1 - side) / 2)), int(round((y0 + y1 - side) / 2))
+                boxes2.append((sx0, sy0, side))
+                crops2.append(extract_square_crop(img, sx0, sy0, side, CROP_SIZE))
+        out = list(hits)
+        for (sx0, sy0, side), (q, p) in zip(boxes2, self._predict_batch(crops2)):
+            if q is not None and p >= self.scan_conf:
+                out.append(clockwise(q * side + [sx0, sy0]))
+        return out
 
     def _corner_quads(self, img, box, margins=(1.3, 1.65, 2.0)):
         x0, y0, x1, y1 = box
         out = []
         if x1 - x0 < 10 or y1 - y0 < 10:
             return out
+        H, W = img.shape
         for m in margins:
-            q, _ = self.cn.predict_in_box(img, x0, y0, x1, y1, margin=m)
+            q, p = self._box(img, x0, y0, x1, y1, m)
             if q is None:
                 continue
             out.append(q)
             (a0, b0), (a1, b1) = q.min(axis=0), q.max(axis=0)
-            q2, _ = self.cn.predict_in_box(img, a0, b0, a1, b1, margin=1.65)   # recentred
+            q2, _ = self._box(img, a0, b0, a1, b1, 1.65)   # recentred
             if q2 is not None:
                 out.append(q2)
         return out
+
+    def _box(self, img, x0, y0, x1, y1, margin):
+        side = max(64, int(round(max(x1 - x0, y1 - y0) * margin)))
+        sx0, sy0 = int(round((x0 + x1 - side) / 2)), int(round((y0 + y1 - side) / 2))
+        q, p = self._predict_batch([extract_square_crop(img, sx0, sy0, side, CROP_SIZE)])[0]
+        if q is None or p < self.cn.min_conf:
+            return None, p
+        return clockwise(q * side + [sx0, sy0]), p
 
     def quads(self, img, mask, roi=None):
         """Quads in one camera image (whole image, or only in roi = (x0, y0, x1, y1))."""
@@ -115,6 +194,8 @@ class Proposer:
                 out.append(cand.corners)
         if roi is not None:
             boxes.append((x0 + 0.1 * (x1 - x0), y0 + 0.1 * (y1 - y0), x1 - 0.1 * (x1 - x0), y1 - 0.1 * (y1 - y0)))
+        else:
+            out += self.scan(img, mask)
         for b in boxes:
             out += self._corner_quads(img, b)
         return _dedupe(out)
@@ -154,12 +235,16 @@ def main():
     ap.add_argument('--support', type=int, default=2)
     ap.add_argument('--max-gap', type=float, default=0.35)
     ap.add_argument('--cache', help='npz of pass 1 to reuse / write')
+    ap.add_argument('--scan', type=int, nargs='*', default=[], metavar='SIDE',
+                    help='CornerNet sliding-window proposals with these window sides (px), e.g. 240 340 480')
+    ap.add_argument('--scan-conf', type=float, default=0.5)
+    ap.add_argument('--torch-corners', help='the CornerNet .pt (mbv3_large, peaks) for batched GPU inference')
     a = ap.parse_args()
 
-    src = RecordingSource(a.rec)
+    src = ViewsSource(a.rec) if is_views_dir(a.rec) else RecordingSource(a.rec)
     cams = src.cameras()
     masks = {k: cams[k].lens_mask(85) for k in SIDE}
-    prop = Proposer(a.seg, a.corners)
+    prop = Proposer(a.seg, a.corners, scan_sides=a.scan, torch_corners=a.torch_corners, scan_conf=a.scan_conf)
     n = len(src)
     times, heads = [], []
     for i in range(n):
