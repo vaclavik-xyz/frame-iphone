@@ -124,7 +124,8 @@ def run(rec, a, net, tracker_kw):
                     errs.append(_quad_err(uv, lab['corners'][k]))
             row['err'] = float(np.mean(errs)) if errs else None
         rows.append(row)
-        if od and (i in pick or (a.sheets_unlabelled and labels and lab is None and r.pose is not None
+        # a take without labels (a no-phone negative) gets a sheet for every K-th posed set too
+        if od and (i in pick or (a.sheets_unlabelled and lab is None and r.pose is not None
                                  and i % a.sheets_unlabelled == 0)):
             _sheet(fs, r, tr, lab, os.path.join(od, 'set-%05d.jpg' % i))
     tr.close()
