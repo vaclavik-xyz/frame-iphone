@@ -15,6 +15,11 @@ that hand's palm for up to ``--hand-hold`` seconds. While nothing is tracked, th
 also searches near the hands at full size. A status line
 goes to stderr every 5 s. ``--log FILE`` writes one CSV line per tracker result.
 
+``--imu [PORT]`` (off by default): the phone's own IMU from the FrameMotion app (docs/imu.md),
+received on UDP PORT (38800); the overlay then draws fip.fusion.ImuPoseFilter's pose (camera
+poses fused with the gyro and accelerometer, predicted from the newest IMU sample), and
+falls back to the camera-only filter by itself when the IMU stops.
+
 ``--finger-cutout MODEL`` (off by default; the flat overlay only, not --model3d): a worker
 thread (fip.fingers.FingerCutout) finds where fingers cover the screen in the tracked sets
 and the overlay's picture is made transparent there, so the passthrough shows the real
@@ -93,14 +98,19 @@ def pose_log_line(t_ns: int, t_done_ns: int, world: np.ndarray | None, kind: str
     })
 
 
-def render_log_line(t_ns: int, shown: bool, drawn: np.ndarray | None, overlay: np.ndarray | None) -> str:
-    """One JSONL line for --render-log: one main-loop tick's predicted and sent poses."""
-    return json.dumps({
+def render_log_line(t_ns: int, shown: bool, drawn: np.ndarray | None, overlay: np.ndarray | None,
+                    src: str | None = None) -> str:
+    """One JSONL line for --render-log: one main-loop tick's predicted and sent poses, and with
+    --imu which filter drew it ('fused' or 'camera')."""
+    d = {
         't_ns': int(t_ns),
         'shown': bool(shown),
         'drawn': _mat4(drawn),
         'overlay': _mat4(overlay),
-    })
+    }
+    if src is not None:
+        d['src'] = src
+    return json.dumps(d)
 
 
 def step_alpha(alpha: float, want: bool, dt: float, fade_in: float = 0.08, fade_out: float = 0.25) -> float:
@@ -154,6 +164,18 @@ class Live:
         self.heads = PoseHistory(keep_s=10.0)
         self.filter = make_filter(getattr(a, 'filter_class', 'kalman'),
                                   **dict(_filter_kv(kv) for kv in getattr(a, 'filter', None) or []))
+        self.imu = None
+        self.imu_log = None
+        if getattr(a, 'imu', None) is not None:
+            from .fusion import ImuPoseFilter
+            from .imu import ImuBuffer, ImuReceiver, RawLog
+            self.imu_log = RawLog(a.imu_log) if getattr(a, 'imu_log', None) else None
+            self.imu = ImuReceiver(a.imu, buffer=ImuBuffer(shift_s=a.imu_shift / 1000.0), raw_log=self.imu_log,
+                                   advertise=True).start()
+            self.filter = ImuPoseFilter(self.imu.buffer, camera=self.filter,
+                                        **dict(_filter_kv(kv) for kv in getattr(a, 'imu_filter', None) or []))
+            print('imu: listening on UDP %d (mDNS %s)' % (self.imu.port, self.imu.adv.how if self.imu.adv else None),
+                  file=sys.stderr)
         self.lock = threading.Lock()
         self.seen_ns = 0
         self.offset_x = 0.0
@@ -413,7 +435,8 @@ class Live:
                 shown = visible
             if self.renderf:
                 # what the wearer sees: a fading overlay is still drawn (tools/live_score.py)
-                self.renderf.write(render_log_line(t, visible, M, O) + '\n')
+                src = getattr(self.filter, 'source', None) if self.imu is not None else None
+                self.renderf.write(render_log_line(t, visible, M, O, src) + '\n')
             if time.monotonic() - last_status > 5.0:
                 last_status = time.monotonic()
                 with self.lock:
@@ -427,6 +450,12 @@ class Live:
                              % (self.cutout.version, cut.ms, 100 * (1 - cut.alpha.mean()))),
                           file=sys.stderr, flush=True)
                     st.update(sets=0, posed=0, step_ms=[], kinds={})
+                    if self.imu is not None:
+                        from .imu import status_line
+                        fs = self.filter.stats
+                        print('%s; drawing %s; fused %d of %d poses, rejected %d, restarts %d'
+                              % (status_line(self.imu.stats()), self.filter.source, fs['fused'], fs['updates'],
+                                 fs['rejected'], fs['restarts']), file=sys.stderr, flush=True)
             ev = openvr.VREvent_t()
             while self.sys.pollNextEvent(ev):
                 if ev.eventType == openvr.VREvent_Quit:
@@ -462,6 +491,10 @@ class Live:
 
     def close(self):
         self.stop = True
+        if self.imu is not None:
+            self.imu.close()
+        if self.imu_log is not None:
+            self.imu_log.close()
         if self.cutout is not None:
             self.cutout.close()
         try:
@@ -528,6 +561,15 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--finger-every', type=int, default=1, help='with --finger-cutout: every n-th posed set')
     ap.add_argument('--finger-stale', type=float, default=0.3,
                     help='with --finger-cutout: a cut-out older than this (s) is not drawn')
+    ap.add_argument('--imu', type=int, nargs='?', const=38800, metavar='PORT',
+                    help="fuse the phone's IMU from the FrameMotion app, received on this UDP port "
+                         '(default 38800; docs/imu.md). Off by default')
+    ap.add_argument('--imu-shift', type=float, default=0.0,
+                    help="with --imu: added to the IMU samples' synced times (ms), the residual offset "
+                         'to the camera stamps (tools/imu_calib.py)')
+    ap.add_argument('--imu-filter', action='append', metavar='K=V',
+                    help='with --imu: fip.fusion.ImuPoseFilter argument, e.g. --imu-filter blend=0.05')
+    ap.add_argument('--imu-log', help='with --imu: every IMU datagram in and out (fip.sources.imu reads it)')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")
     return ap

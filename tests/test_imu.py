@@ -98,3 +98,37 @@ def test_frame_conventions_round_trip():
     assert np.allclose(SCREEN_FROM_DEVICE @ [1, 0, 0], [0, -1, 0])
     a = np.array([0.3, -1.0, 2.0])
     assert np.allclose(world_acc(Rwd, user_acc(Rwd, a)), a)
+
+
+def test_imu_log_refits_the_clock_over_the_whole_take(tmp_path):
+    from fip.imu import OUT
+    from fip.sources.imu import ImuLog
+    path = str(tmp_path / 'imu.bin')
+    log = RawLog(path)
+    rx = ImuReceiver(0, host='127.0.0.1', raw_log=log)
+    off = 500.0                                       # phone = frame - off (s), exactly
+    rng = np.random.default_rng(1)
+    seq = 0
+    for k in range(300):                              # 30 s: 10 Hz packets of 10 samples and a ping each
+        f = 100.0 + k * 0.1
+        rows = [P.Sample(f - off + i * 0.01, (0.1, 0, 0), (0, 0, -1), (0, 0, 0), (0, 0, 0, 1)) for i in range(10)]
+        if k != 7:                                    # one packet lost
+            rx.handle(P.encode(P.Samples(seq, 0, rows)), ('1.2.3.4', 5), int((f + 0.11) * 1e9))
+        seq += 1
+        t1 = int(f * 1e9)
+        log.write(OUT, t1, P.encode(P.Ping(k, t1)))
+        down, up = rng.exponential(0.004) + 0.002, rng.exponential(0.004) + 0.002
+        rx.handle(P.encode(P.Pong(seq, t1, f + down - off, f + down - off + 1e-4)), ('1.2.3.4', 5),
+                  int((f + down + 1e-4 + up) * 1e9))
+        seq += 1
+    rx.close()
+    log.close()
+    L = ImuLog(path)
+    s = L.summary()
+    assert s['samples'] == 2990 and L.lost == 1 and s['pongs'] == 300 and L.pings_sent == 300
+    assert abs(s['rate_hz'] - 100.0) < 0.5
+    err = L.t_ns / 1e9 - (L.phone_t + off)
+    assert np.abs(err).max() < 1e-3
+    b = L.buffer()
+    t, rows = b.window(110.0, 110.05)
+    assert len(t) == 6 and np.allclose(rows[:, 0], 0.1)

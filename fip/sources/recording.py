@@ -14,6 +14,8 @@ A recording directory (made by frame/record.sh) holds:
   at the start and end), and notes.
 - ``mirror.bin`` (optional, ``FIP_MIRROR=1``): the AirPlay mirror's frames, small and grey,
   on CLOCK_MONOTONIC (fip/sources/mirror.py); ``mirror_at`` / ``mirror_nearest``.
+- ``imu.bin`` (optional, ``FIP_IMU=1``): the phone's IMU datagrams (fip/sources/imu.py),
+  ``imu`` (an ImuLog, its samples on CLOCK_MONOTONIC through a clock fit over the take).
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import numpy as np
 from .. import factory_calib
 from ..camera import Camera
 from ..source import CameraFrame, FrameSet, PoseHistory
+from .imu import ImuLog
 from .mirror import MirrorLog
 
 SET_MAGIC = b'FHSET01'
@@ -111,6 +114,8 @@ class RecordingSource:
         self.index = [(p, off, n) for p in self.files for off, n in index_sets(p)]
         mp = os.path.join(d, 'mirror.bin')
         self.mirror: Optional[MirrorLog] = MirrorLog(mp) if os.path.exists(mp) else None
+        ip = os.path.join(d, 'imu.bin')
+        self.imu: Optional[ImuLog] = ImuLog(ip) if os.path.exists(ip) else None
 
     def mirror_at(self, t_ns: int, latency_ns: int = 0, max_age_ns: Optional[int] = None):
         """(mirror t_ns, grey) the phone showed at t_ns (a set's t_ns): the newest mirror
