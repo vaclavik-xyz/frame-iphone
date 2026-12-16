@@ -149,6 +149,7 @@ class MaskParams:
     feather: float = 1.0       # mm: Gaussian sigma of the hole's soft edge
     ema: float = 0.6           # weight of the newest score (1: no smoothing)
     reset_s: float = 0.25      # a gap this long between updates starts the smoothing afresh
+    max_hole: float = 0.35     # a cut-out covering more of the rectangle is not drawn (a pose off the phone)
 
 
 class FingerMask:
@@ -158,9 +159,12 @@ class FingerMask:
     - a hole is the cells whose score is below thresh;
     - holes are judged by their part inside the rectangle shrunk by band (the outline is a
       few px off: a thin false rim along it): parts smaller than min_area are dropped; a
-      kept part takes back the band cells of its hole within 1.5 band of it (a thumb
-      coming in from the side), not the whole rim it may touch;
-    - the rest grow by grow and get a soft edge (feather).
+      kept part takes back the band cells of its hole within band (and a cell) of it (a
+      thumb coming in from the side), not the rim along the edge it may touch;
+    - the rest grow by grow and get a soft edge (feather);
+    - when the holes cover more than max_hole of the rectangle, none is drawn: on the
+      recordings that came from poses off the phone (mostly one-camera poses), where the
+      rectangle shows the desk or the hand, not from fingers (docs/fingers.md).
     """
 
     def __init__(self, params: MaskParams = MaskParams(), grid=GRID):
@@ -180,7 +184,10 @@ class FingerMask:
         else:
             self.score = p.ema * s + (1.0 - p.ema) * self.score
         self.t_ns = t_ns
-        return holes_to_alpha(self.score < p.thresh, rect_m, p, self.grid)
+        alpha = holes_to_alpha(self.score < p.thresh, rect_m, p, self.grid)
+        if 1.0 - float(alpha.mean()) > p.max_hole:
+            return np.ones_like(alpha)
+        return alpha
 
 
 def holes_to_alpha(holes: np.ndarray, rect_m, p: MaskParams, grid=GRID) -> np.ndarray:
@@ -201,7 +208,7 @@ def holes_to_alpha(holes: np.ndarray, rect_m, p: MaskParams, grid=GRID) -> np.nd
     m = keep[lab]
     if m.any() and (bx > 0 or by > 0):
         reach = cv2.dilate(m.astype(np.uint8), cv2.getStructuringElement(
-            cv2.MORPH_ELLIPSE, (2 * int(1.5 * bx) + 1, 2 * int(1.5 * by) + 1))) > 0
+            cv2.MORPH_ELLIPSE, (2 * (bx + 1) + 1, 2 * (by + 1) + 1))) > 0
         m = m | (holes & ~inner & reach)
     m = m.astype(np.float32)
     if p.grow > 0 and m.any():

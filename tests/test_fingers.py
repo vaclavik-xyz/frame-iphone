@@ -9,7 +9,6 @@ from fip.source import CameraFrame, FrameSet
 from test_pose import head_cams, phone_truth
 
 W, H = GRID
-NO_CLEANUP = MaskParams(band=0.0, min_area=0.0, grow=0.0, feather=0.0, ema=1.0)
 
 
 def _render_blob(cam, pose, at_m, r_m, size=DEFAULT_SIZE):
@@ -248,3 +247,14 @@ def test_cut_turns_with_the_drawn_pose():
     turned = np.diag([-1.0, -1.0, 1.0, 1.0])                         # 180 degrees about the normal
     assert cut.alpha_for(turned)[H - 11, W - 21] == 0.0
     assert Cut(0, a, RECT, 1.0).alpha_for(turned)[10, 20] == 0.0     # no world: as it is
+
+
+def test_finger_mask_drops_a_cut_out_too_large_for_fingers():
+    fm = FingerMask(MaskParams(band=0.0, min_area=0.0, grow=0.0, feather=0.0, ema=1.0, max_hole=0.35))
+    ok = np.ones((H, W), bool)
+    s = np.ones((H, W), np.float32)
+    s[:, :W // 2] = 0.0                                              # half the rectangle "covered"
+    assert fm.update(0, s, ok, RECT).min() == 1.0
+    s = np.ones((H, W), np.float32)
+    s[:, :W // 4] = 0.0
+    assert fm.update(1, s, ok, RECT)[:, :W // 4].max() == 0.0
