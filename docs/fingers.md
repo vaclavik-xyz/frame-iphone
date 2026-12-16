@@ -189,3 +189,8 @@ stays on it (which eye), flicker, holes with no finger. Then the same with
 `--finger-cutout models/fingers-g1-w8.onnx`. Knobs: `--finger thresh=0.4` (fewer holes),
 `--finger grow=3` (larger), `--finger ema=1` (no smoothing, less lag), `--finger-every 2`
 (half the cost), `--finger-fuse mean` (only what both cameras see).
+
+Synthetic training data with exact finger cells (rendered hands, `fip/synth`): docs/network.md,
+"Synthetic renderer". It removes the false holes in dark gaps of dark-mode text and covers
+flat-lying fingers better on the held-out dark takes, but not the white-pill page, and makes
+holes on lit screens larger (lit-truth IoU 0.65 against 0.75); not the default.
