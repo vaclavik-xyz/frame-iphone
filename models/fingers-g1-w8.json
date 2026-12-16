@@ -1,0 +1,87 @@
+{
+  "model": "fingers-g1-w8.onnx",
+  "version": "fingers-g1-w8",
+  "note": "Finger net on the screen grid (fip.fingers.GridNet, 1 x 96 x 224 in, per-cell finger logit out; FingerNet width 8, 126k parameters), trained on NVIDIA GB10 with tools/finger_train.py (80 epochs x 300 steps, batch 64, lr 3e-3; val takes 0118-base-flash-landscape and 05-use-thumb held out of training) on tools/finger_data.py output whose pseudo-labels came from screen-f2 (modal segmentation, on each camera window). Held out of all of it (tools/finger_data.py --until/--exclude): 20261213-161537-inhand-desk sets >= 300, 20261213-212306-flash sets >= 1100, the three 2026-12-15 dark takes sets >= 600, 20261213-212441-real-content, the free-apps and no-phone takes. Evaluation: docs/fingers.md.",
+  "trained_on": [
+    {
+      "take": "20261212-172651-01-light-auto-near"
+    },
+    {
+      "take": "20261212-172720-02-light-auto-far"
+    },
+    {
+      "take": "20261212-172750-03-light-max-near"
+    },
+    {
+      "take": "20261212-172819-04-light-max-far"
+    },
+    {
+      "take": "20261212-172848-05-use-thumb"
+    },
+    {
+      "take": "20261212-172923-06-landscape"
+    },
+    {
+      "take": "20261212-172952-07-away"
+    },
+    {
+      "take": "20261212-174455-still-headstill"
+    },
+    {
+      "take": "20261212-174531-still-headmove"
+    },
+    {
+      "take": "20261213-161537-inhand-desk",
+      "to_set": 299
+    },
+    {
+      "take": "20261213-181118-inhand-content"
+    },
+    {
+      "take": "20261213-181222-desk-pickup"
+    },
+    {
+      "take": "20261213-212306-flash",
+      "to_set": 1099
+    },
+    {
+      "take": "20261213-231441-20261213-2314-base-flash-hand"
+    },
+    {
+      "take": "20261213-231756-20261213-2314-base-flash-thumb"
+    },
+    {
+      "take": "20261213-231900-20261213-2314-base-flash-landscape"
+    },
+    {
+      "take": "20261213-232003-20261213-2314-base-flash-desk"
+    },
+    {
+      "take": "20261214-012148-20261214-0118-base-flash-hand"
+    },
+    {
+      "take": "20261214-012305-20261214-0118-base-flash-thumb"
+    },
+    {
+      "take": "20261214-012409-20261214-0118-base-flash-landscape"
+    },
+    {
+      "take": "20261214-012506-20261214-0118-base-flash-desk"
+    },
+    {
+      "take": "20261214-013245-20261214-013136-touch-flash-thumb"
+    },
+    {
+      "take": "20261215-011622-twohands-light",
+      "to_set": 599
+    },
+    {
+      "take": "20261215-011807-dark-content",
+      "to_set": 599
+    },
+    {
+      "take": "20261215-011908-still-desk-type",
+      "to_set": 599
+    }
+  ]
+}
