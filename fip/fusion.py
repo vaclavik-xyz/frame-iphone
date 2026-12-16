@@ -47,17 +47,18 @@ def skew(v) -> np.ndarray:
 
 
 class _State:
-    __slots__ = ('p', 'v', 'R', 'bg', 'ba', 'P', 'w', 'a')
+    __slots__ = ('p', 'v', 'R', 'bg', 'ba', 'P', 'w', 'a', 'a_s')
 
     def __init__(self, p, v, R, bg, ba, P):
         self.p, self.v, self.R, self.bg, self.ba, self.P = p, v, R, bg, ba, P
         self.w = np.zeros(3)        # the last bias-corrected rotation rate (device frame)
         self.a = np.zeros(3)        # the last world acceleration
+        self.a_s = np.zeros(3)      # the world acceleration smoothed over about 30 ms
 
     def copy(self, with_cov: bool = True) -> '_State':
         s = _State(self.p.copy(), self.v.copy(), self.R.copy(), self.bg.copy(), self.ba.copy(),
                    self.P.copy() if with_cov and self.P is not None else None)
-        s.w, s.a = self.w.copy(), self.a.copy()
+        s.w, s.a, s.a_s = self.w.copy(), self.a.copy(), self.a_s.copy()
         return s
 
 
@@ -117,9 +118,9 @@ class ImuPoseFilter:
     """Camera poses fused with the phone's IMU samples from an ``fip.imu.ImuBuffer``."""
 
     def __init__(self, imu=None, camera=None, pos_sigma=0.0006, depth_sigma=0.0015, tilt_sigma=1.5,
-                 spin_sigma=0.5, mono_scale=2.0, gyro_noise=0.002, gyro_bias_walk=2e-4, acc_noise=0.3,
-                 acc_bias_walk=0.05, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
-                 reset_after=0.5, max_rejects=5, blend=0.03, switch_s=0.15,
+                 spin_sigma=0.5, mono_scale=2.0, gyro_noise=0.002, gyro_bias_walk=2e-4, acc_noise=0.03,
+                 acc_bias_walk=0.001, acc_bias0=0.05, gyro_bias0=1.0, vel0=0.5, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
+                 reset_after=0.5, max_rejects=5, blend=0.1, head_blend=0.1, switch_s=0.15,
                  screen_from_device=None):
         self.imu = imu
         self.camera = camera if camera is not None else KalmanPoseFilter()
@@ -129,10 +130,11 @@ class ImuPoseFilter:
         self.q_g, self.q_bg = float(gyro_noise) ** 2, float(gyro_bias_walk) ** 2
         self.q_a, self.q_ba = float(acc_noise) ** 2, float(acc_bias_walk) ** 2
         self.use_acc = bool(use_acc)
+        self.acc_bias0, self.gyro_bias0, self.vel0 = float(acc_bias0), math.radians(gyro_bias0), float(vel0)
         self.acc_sign = float(acc_sign)
         self.imu_timeout, self.max_ahead = float(imu_timeout), float(max_ahead)
         self.reset_after, self.max_rejects = float(reset_after), int(max_rejects)
-        self.blend, self.switch_s = float(blend), float(switch_s)
+        self.blend, self.head_blend, self.switch_s = float(blend), float(head_blend), float(switch_s)
         self.S = F.SCREEN_FROM_DEVICE if screen_from_device is None else np.asarray(screen_from_device, float)
         self.bg = np.zeros(3)                     # biases survive a restart
         self.ba = np.zeros(3)
@@ -204,7 +206,7 @@ class ImuPoseFilter:
 
     def predict(self, t: float) -> Optional[np.ndarray]:
         cam = self.camera.predict(t)
-        fused = self._fused(t) if self.imu is not None else None
+        fused = self._fused(t, fade_head=True) if self.imu is not None else None
         src = 'fused' if fused is not None else ('camera' if cam is not None else None)
         if src is None:
             return None
@@ -222,10 +224,10 @@ class ImuPoseFilter:
     def _start(self, t, Rm, pm, cov_p, cov_r):
         P = np.zeros((15, 15))
         P[0:3, 0:3] = cov_p
-        P[3:6, 3:6] = np.eye(3) * 0.5 ** 2
+        P[3:6, 3:6] = np.eye(3) * self.vel0 ** 2
         P[6:9, 6:9] = cov_r
-        P[9:12, 9:12] = np.eye(3) * math.radians(1.0) ** 2
-        P[12:15, 12:15] = np.eye(3) * 0.3 ** 2
+        P[9:12, 9:12] = np.eye(3) * self.gyro_bias0 ** 2
+        P[12:15, 12:15] = np.eye(3) * self.acc_bias0 ** 2
         v = self.camera.v if hasattr(self.camera, 'v') else np.zeros(3)
         s = _State(pm.copy(), np.array(v, float), Rm.copy(), self.bg.copy(), self.ba.copy(), P)
         self.rejects = 0
@@ -268,19 +270,25 @@ class ImuPoseFilter:
         s.v = s.v + a * dt
         s.R = s.R @ rodrigues(w * dt)
         s.w, s.a = w, a
+        s.a_s = s.a_s + (a - s.a_s) * min(1.0, dt / 0.03)
 
-    def _fused(self, t: float) -> Optional[np.ndarray]:
+    def _fused(self, t: float, fade_head: bool = False) -> Optional[np.ndarray]:
         """The anchor propagated through the IMU samples up to t, extrapolated to t; None
-        when the IMU or the camera went quiet."""
+        when the IMU or the camera went quiet. fade_head: when newer samples moved the
+        head, fade the drawn pose's step over ``head_blend`` (the extrapolation from the
+        previous head missed what the samples measured since)."""
         if self.anchor is None or t - self.anchor_t > self.reset_after:
             return None
         last = self.imu.latest()
         if last is None or t - last[0] > self.imu_timeout:
             return None
         th = min(last[0], t)
-        if self._head is not None and self._head[0] == self.anchor_id and self._head[1] <= th:
-            _, t0, s = self._head
+        prev = self._head
+        if prev is not None and prev[0] == self.anchor_id and prev[1] <= th:
+            _, t0, s = prev
+            s = s.copy(with_cov=False)
         else:
+            prev = None
             t0, s = self.anchor_t, self.anchor.copy(with_cov=False)
         if th > t0:
             ts, rows = self.imu.window(t0, th)
@@ -288,9 +296,18 @@ class ImuPoseFilter:
                 self._propagate(s, ts, rows, t0, th, with_cov=False)
             t0 = th
         self._head = (self.anchor_id, t0, s)
-        ahead = float(np.clip(t - t0, 0.0, self.max_ahead))
+        if fade_head and prev is not None and t0 > prev[1] and self.source == 'fused':
+            self._fade.jump(lambda td: self._extrap(t0, s, td), self.head_blend)
+        return self._extrap(t0, s, t)
+
+    def _extrap(self, t0: float, s: _State, t: float) -> np.ndarray:
+        """The head state s (at t0) carried to t with its last rotation rate, velocity and
+        smoothed acceleration (back by up to max_ahead too, for fading)."""
+        ahead = float(np.clip(t - t0, -self.max_ahead, self.max_ahead))
         R = s.R @ rodrigues(s.w * ahead)
         M = np.eye(4)
         M[:3, :3] = F.world_screen(R, self.S)
-        M[:3, 3] = s.p + s.v * ahead
+        # the acceleration smoothed: one sample's would swing the extrapolation (and so the
+        # drawn pose) by 0.5 * its noise * ahead^2 each time a sample arrives
+        M[:3, 3] = s.p + s.v * ahead + 0.5 * s.a_s * ahead * ahead
         return M

@@ -31,6 +31,32 @@ def _mats_from_quat(q: np.ndarray) -> np.ndarray:
     return np.array([F.quat_matrix(x) for x in q])
 
 
+def _stretches(t, P, q, max_gap, jump_deg=40.0, jump_m=0.05, run=4):
+    """Index arrays of the stretches without a time gap over max_gap and without a run of
+    ``run`` poses that each jump from the last steady pose (by jump_deg or jump_m)."""
+    out, cur, odd = [], [], []
+    for i in range(len(t)):
+        if cur and t[i] - t[(odd or cur)[-1]] > max_gap:
+            out.append(cur)
+            cur, odd = [], []
+        if not cur:
+            cur = [i]
+            continue
+        k = cur[-1]
+        ang = 2 * np.degrees(np.arccos(np.clip(abs(q[i] @ q[k]), -1, 1)))
+        if ang > jump_deg or np.linalg.norm(P[i] - P[k]) > jump_m:
+            odd.append(i)
+            if len(odd) >= run:                       # the jump stays: a new stretch from there
+                out.append(cur)
+                cur, odd = list(odd), []
+            continue
+        odd = []
+        cur.append(i)
+    if cur:
+        out.append(cur)
+    return [np.array(c) for c in out]
+
+
 class Trajectory:
     """Pose on a grid of step ``dt`` from ``t0``: positions (N, 3) and rotations (N, 3, 3)
     world_from_screen; ``at`` interpolates, ``rates`` gives body angular velocity (screen
@@ -63,6 +89,20 @@ class Trajectory:
         M[:3, 3] = (1 - f) * self.P[i] + f * self.P[i + 1]
         return M
 
+    def mean_rates(self, t: float, h: float):
+        """(mean body angular velocity in the screen frame, mean world acceleration) over
+        [t, t + h]: what a sensor that low-passes before sampling at 1/h reports (point
+        samples of a trajectory with fast wiggles would alias them into the integral). The
+        interval starts at the sample's time because fip.fusion holds each sample until the
+        next one; when a real sample's time marks another point of its interval, the
+        difference is part of the residual time offset (docs/imu.md, "Timing")."""
+        a, b = t, t + h
+        Ra, Rb = self.at(a)[:3, :3], self.at(b)[:3, :3]
+        e = min(self.dt, h / 4)
+        va = (self.at(a + e)[:3, 3] - self.at(a - e)[:3, 3]) / (2 * e)
+        vb = (self.at(b + e)[:3, 3] - self.at(b - e)[:3, 3]) / (2 * e)
+        return log_rot(Ra.T @ Rb) / h, (vb - va) / h
+
     def rates(self, t: float):
         """(body angular velocity in the screen frame, world acceleration) at t."""
         i, f = self._idx(t)
@@ -94,14 +134,15 @@ class Trajectory:
                    max_gap: float = 0.1, outlier_deg: float = 20.0, outlier_m: float = 0.03) -> list['Trajectory']:
         """Smoothed trajectories over the densely posed stretches of tracker poses (one per
         stretch of at least 1 s with no gap over max_gap): Gaussian-weighted (sigma) line fit
-        of the positions, weighted mean of the sign-aligned quaternions. Poses far from their
-        neighbours' median (flips, misfits) are left out."""
+        of the positions, weighted mean of the sign-aligned quaternions (a smooth compact
+        kernel). A stretch also ends where the poses jump for 4 results in a row (a flipped
+        identity held for a while, docs/imu.md); single poses far from their neighbours'
+        median (flips, misfits) are left out."""
         t = np.asarray(t, float)
         P = np.array([M[:3, 3] for M in Ms])
         q = _quat_from_mats(np.array([M[:3, :3] for M in Ms]))
         out = []
-        cuts = np.flatnonzero(np.diff(t) > max_gap) + 1
-        for seg in np.split(np.arange(len(t)), cuts):
+        for seg in _stretches(t, P, q, max_gap):
             if len(seg) < 10 or t[seg[-1]] - t[seg[0]] < 1.0:
                 continue
             ts, Ps, qs = t[seg], P[seg], q[seg]
@@ -127,7 +168,10 @@ class Trajectory:
             for k, x in enumerate(g):
                 lo, hi = np.searchsorted(ts, [x - 3 * sigma, x + 3 * sigma])
                 d = ts[lo:hi] - x
-                w = np.exp(-0.5 * (d / sigma) ** 2)
+                # (1 - u^2)^4 on |u| < 1 (u = d / 3 sigma): about Gaussian of width sigma, but
+                # reaching zero smoothly at the window's edge, so samples entering or leaving it
+                # don't kink the trajectory (its second derivative is the IMU's acceleration)
+                w = np.clip(1 - (d / (3 * sigma)) ** 2, 0, None) ** 4
                 A = np.stack([np.ones_like(d), d], 1) * np.sqrt(w)[:, None]
                 coef, *_ = np.linalg.lstsq(A, Ps[lo:hi] * np.sqrt(w)[:, None], rcond=None)
                 Pg[k] = coef[0]
@@ -169,7 +213,7 @@ class ImuModel:
         """One protocol row (14: phone t, rotation rate, gravity, user acceleration, quat xyzw)
         of the motion at Frame time frame_s."""
         M = traj.at(frame_s)
-        w_s, a_w = traj.rates(frame_s)
+        w_s, a_w = traj.mean_rates(frame_s, 1.0 / self.rate_hz)
         Rwd = F.world_device(M[:3, :3])
         gyro = F.SCREEN_FROM_DEVICE.T @ w_s
         ua = F.user_acc(Rwd, a_w)
