@@ -17,7 +17,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .detect import Candidate, clockwise
+from .detect import Candidate, clockwise, find_edges
 from .screen_net import NET_LEVEL, ScreenNet, refine_quad
 
 CROP_SIZE = 256
