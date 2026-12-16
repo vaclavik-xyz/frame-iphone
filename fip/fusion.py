@@ -85,7 +85,9 @@ class _Fade:
 
     def jump(self, new_at, seconds: float):
         """The drawn pose is about to come from ``new_at(t)``: fade from the last drawn one."""
-        if self.drawn is None or seconds <= 0:
+        if seconds <= 0:                               # not faded; a running fade goes on
+            return
+        if self.drawn is None:
             self.off = None
             return
         td, D = self.drawn

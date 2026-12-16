@@ -100,3 +100,35 @@ def test_device_frame_convention_in_the_filter():
     R_ws = rodrigues([0.2, -0.4, 0.1])
     R_wd = F.world_device(R_ws)
     assert np.allclose(F.world_screen(R_wd), R_ws)
+
+
+def _run_batched(head_blend, traj, model, stop_at=5.0):
+    """Samples arrive in pairs 8 ms after the second was taken; camera poses at 30 Hz, 60 ms late."""
+    imu = ImuBuffer()
+    imu.set_fit(fit_clock([int(10e9)], [model.phone_time(10.0)], [model.phone_time(10.0)], [int(10e9)]))
+    ts = np.arange(0.0, 6.0, 0.01)
+    rows = np.array([model.sample(traj, x) for x in ts])
+    f = ImuPoseFilter(imu, blend=0.0, head_blend=head_blend)
+    caps = np.arange(0.1, stop_at, 1 / 30)
+    k = i = 0
+    out = []
+    for tr in np.arange(1.0, stop_at + 0.12, 1 / 90):
+        while i + 1 < len(ts) and ts[i + 1] + 0.008 <= min(tr, stop_at):
+            imu.add(rows[i:i + 2], 0)
+            i += 2
+        while k < len(caps) and caps[k] + 0.06 <= tr:
+            f.update(caps[k], traj.at(caps[k]))
+            k += 1
+        out.append(f.predict(tr + 0.02))
+    return np.array([M[:3, 3] for M in out]), out[-1]
+
+
+def test_head_fade_removes_steps_and_settles():
+    traj = Trajectory.synthetic(6.0, seed=11, amp_m=0.06)
+    model = lambda: ImuModel(rate_hz=100, acc_noise_g=0.02, clock_offset_s=0.0, clock_drift_ppm=0.0, seed=3)  # noqa: E731
+    p0, M0 = _run_batched(0.0, traj, model())
+    p1, M1 = _run_batched(0.1, traj, model())
+    jerk = lambda p: np.linalg.norm(p[2:] - 2 * p[1:-1] + p[:-2], axis=1)  # noqa: E731
+    assert np.median(jerk(p1)) < 0.85 * np.median(jerk(p0))
+    # no new samples or poses for the last 0.12 s: the fade is over, both draw the same pose
+    assert np.allclose(M0, M1, atol=1e-9)
