@@ -106,6 +106,11 @@ class PhoneBezel:
         self._cache[(h, w)] = entry
         return entry
 
+    def inner_origin(self, h: int, w: int) -> tuple[int, int]:
+        """(row, column) where an h x w display picture starts inside its framed image."""
+        _, py, px, _, _ = self._template(h, w)
+        return py, px
+
     def width_m(self, img: np.ndarray) -> float:
         """Physical overlay width (m) for this input image so the inner display matches SCREEN_M."""
         h, w = img.shape[:2]
