@@ -219,7 +219,10 @@ Left for later, and why:
 
 - **AirPlay content matching** (design step 5): the island already decides front and top
   in every recorded take; matching needs recordings with the mirror captured (`fip.airplay`
-  keeps thumbnails for it) and avahi publishing.
+  keeps thumbnails for it) and avahi publishing. Since 2026-12-16 takes can record the
+  mirror (`FIP_MIRROR=1`), and `tools/mirror_labels.py` scores each set's content agreement
+  with its pose and with the pose turned 180 degrees (docs/recording.md; separated on
+  synthetic takes, not yet on a real one).
 - **ft-hands as input:** wired in later the same evening (`fip/hands.py`, optional):
   while nothing is tracked the tracker also searches at full size around each palm, and
   when the phone is lost the drawn screen follows the palm of the hand that held it for
