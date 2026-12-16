@@ -398,7 +398,10 @@ def _wrist_towards(rng, shape, pose, right, head_from_hand, shoulder) -> hd.Hand
 
 
 def sample_scene(rng: np.random.Generator, cams: dict[str, Camera], bank: np.ndarray | None = None,
-                 scenario: str | None = None, back: bool | None = None, max_tries: int = 30) -> Scene:
+                 scenario: str | None = None, back: bool | None = None, max_tries: int = 30,
+                 kinds: tuple[str, ...] | None = None) -> Scene:
+    """A random scene; kinds: the display content drawn uniformly from these instead of
+    content.KIND_P."""
     scenario = scenario or str(rng.choice(SCENARIOS, p=SCENARIO_P))
     back = bool(rng.random() < 0.15) if back is None else back
     for _ in range(max_tries):
@@ -424,7 +427,7 @@ def sample_scene(rng: np.random.Generator, cams: dict[str, Camera], bank: np.nda
                               np.array([hd.SLEEVE]), np.array([9]))
             caps = caps.concat(pen)
             info['pen'] = True
-        kind = ct.sample_kind(rng)
+        kind = str(rng.choice(kinds)) if kinds else ct.sample_kind(rng)
         look = Look.sample(rng, kind)
         vel = rng.normal(0, 0.15, 3) if look.motion_px > 0 else np.zeros(3)
         omega = rng.normal(0, 1.0, 3) if look.motion_px > 0 else np.zeros(3)

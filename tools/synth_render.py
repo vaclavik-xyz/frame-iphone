@@ -16,7 +16,7 @@ MASK_CLASSES) and appends to OUT/manifest.jsonl (fip.synth.labels.manifest_line)
 
 usage: python tools/synth_render.py OUT --calib DIR --bg DATA... [--n 1000] [--take synth-a]
            [--seed 0] [--start 0] [--bank L.jsonl ...] [--exclude SUBSTR ...] [--device cuda]
-           [--scenario one_hand] [--back-p 0.15]
+           [--scenario one_hand] [--back-p 0.15] [--kinds pill keypad ...]
 """
 from __future__ import annotations
 
@@ -97,6 +97,7 @@ def main():
     ap.add_argument('--device', default='cuda')
     ap.add_argument('--scenario', default=None)
     ap.add_argument('--back-p', type=float, default=0.15)
+    ap.add_argument('--kinds', nargs='*', default=None, help='display content kinds to draw from (default: all)')
     a = ap.parse_args()
 
     from fip.synth.render import Renderer
@@ -116,7 +117,8 @@ def main():
     n_views = 0
     counts = {}
     for i in range(a.start, a.start + a.n):
-        scene = sample_scene(rng, cams, bank, scenario=a.scenario, back=bool(rng.random() < a.back_p))
+        scene = sample_scene(rng, cams, bank, scenario=a.scenario, back=bool(rng.random() < a.back_p),
+                             kinds=tuple(a.kinds) if a.kinds else None)
         bl, br = bgs[int(rng.integers(len(bgs)))]
         for cam_name, bpath in zip(SIDE, (bl, br)):
             cam = cams[cam_name]

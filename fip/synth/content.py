@@ -104,7 +104,7 @@ def canvas(kind: str, rng: np.random.Generator) -> np.ndarray:
             c[:b] = 0
             c[H - b:] = 0
     elif kind == 'keypad':
-        c[:] = rng.uniform(0.0, 0.12) if rng.random() < 0.7 else rng.uniform(0.85, 1.0)
+        c[:] = rng.uniform(0.0, 0.35) if rng.random() < 0.7 else rng.uniform(0.85, 1.0)
         dark_bg = c[0, 0] < 0.5
         cols, rows = 3 + int(rng.random() < 0.3), int(rng.integers(4, 6))
         top = int(rng.uniform(0.3, 0.45) * H)
@@ -119,7 +119,9 @@ def canvas(kind: str, rng: np.random.Generator) -> np.ndarray:
         if rng.random() < 0.6:
             _text(c, rng, 1.0 if dark_bg else 0.05, int(0.08 * H), top - 10, rng.uniform(0.04, 0.07) * H)
     elif kind == 'pill':
-        c[:] = rng.uniform(0.0, 0.1)
+        # the "dark" page around a white pill shows mid-grey in the side cameras next to the
+        # saturated pill (real twohands-light sets 26-47); a first version drew it black
+        c[:] = rng.uniform(0.0, 0.1) if rng.random() < 0.4 else rng.uniform(0.15, 0.45)
         for _ in range(int(rng.integers(1, 3))):
             w_ = int(rng.uniform(0.45, 0.9) * W)
             h_ = int(rng.uniform(0.06, 0.14) * H)
