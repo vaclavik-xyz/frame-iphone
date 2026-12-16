@@ -17,7 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -71,17 +73,21 @@ def main(argv=None):
     t0 = time.monotonic()
     errs = []
     s = {}
+    # stop cleanly on SIGINT and SIGTERM: started in the background from a script, SIGINT is
+    # ignored unless a handler is set here (bash does that to background jobs)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
     try:
         while not a.seconds or time.monotonic() - t0 < a.seconds:
-            time.sleep(1.0)
+            if stop.wait(1.0):
+                break
             s = rx.stats()
             s['port'] = rx.port
             err = None if a.truth_offset is None else truth_error_ms(rx, a.truth_offset, a.truth_drift)
             if err is not None:
                 errs.append(err)
             print(line(s, err), flush=True)
-    except KeyboardInterrupt:
-        pass
     finally:
         rx.close()
     if a.json:

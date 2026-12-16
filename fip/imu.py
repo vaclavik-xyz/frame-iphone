@@ -245,6 +245,17 @@ def read_raw_log(path: str):
 
 # ---- discovery ----------------------------------------------------------------------------
 
+def _die_with_parent():
+    """In the child: on Linux, get SIGTERM when the parent dies, so a killed receiver doesn't
+    leave its avahi-publish running (seen on the Frame 2026-12-16)."""
+    if sys.platform.startswith('linux'):
+        import ctypes
+        try:
+            ctypes.CDLL('libc.so.6', use_errno=True).prctl(1, signal.SIGTERM)   # PR_SET_PDEATHSIG
+        except OSError:
+            pass
+
+
 class Advertiser:
     """Publishes ``_fipimu._udp`` over mDNS with the system's own tool, if there is one:
     ``avahi-publish`` (SteamOS, through the running avahi daemon, no root) or ``dns-sd``
@@ -261,7 +272,7 @@ class Advertiser:
             return
         try:
             self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                         stdin=subprocess.DEVNULL)
+                                         stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)
             self.how = cmd[0]
         except OSError:
             self.proc = None

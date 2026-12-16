@@ -165,9 +165,14 @@ class Trajectory:
                 continue
             Pg = np.zeros((len(g), 3))
             Qg = np.zeros((len(g), 4))
+            ok = np.ones(len(g), bool)
             for k, x in enumerate(g):
                 lo, hi = np.searchsorted(ts, [x - 3 * sigma, x + 3 * sigma])
                 d = ts[lo:hi] - x
+                # a point needs poses on both sides (outliers left out can open a gap)
+                if hi - lo < 3 or d[0] > -sigma / 2 or d[-1] < sigma / 2:
+                    ok[k] = False
+                    continue
                 # (1 - u^2)^4 on |u| < 1 (u = d / 3 sigma): about Gaussian of width sigma, but
                 # reaching zero smoothly at the window's edge, so samples entering or leaving it
                 # don't kink the trajectory (its second derivative is the IMU's acceleration)
@@ -177,7 +182,10 @@ class Trajectory:
                 Pg[k] = coef[0]
                 qq = w @ qs[lo:hi]
                 Qg[k] = qq / np.linalg.norm(qq)
-            out.append(cls(g[0], dt, Pg, _mats_from_quat(Qg)))
+            cuts = np.flatnonzero(np.diff(ok.astype(int)) != 0) + 1
+            for part in np.split(np.arange(len(g)), cuts):
+                if ok[part[0]] and len(part) >= 1000:              # 1 s or more
+                    out.append(cls(g[part[0]], dt, Pg[part], _mats_from_quat(Qg[part])))
         return out
 
 
