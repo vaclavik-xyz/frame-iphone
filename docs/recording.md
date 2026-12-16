@@ -27,6 +27,7 @@ FIP_RECORD_HZ=10 frame/record.sh ...        # at most 10 sets a second
 FIP_DARK=1 frame/record.sh ...              # also the near-black exposures (twice the data)
 FIP_STAGE=0 frame/record.sh ...             # write straight to disk (default: stage in /dev/shm)
 FIP_MIRROR=1 frame/record.sh ...            # also the AirPlay mirror (frame/airplay.sh running), below
+FIP_IMU=1 frame/record.sh ...               # also the phone's IMU (FrameMotion app), imu.bin: docs/imu.md
 frame/record-session.sh frame/takes/screen-survey.txt [FIRST]
 ```
 

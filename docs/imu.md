@@ -71,10 +71,240 @@ vectors (`tests/data/make_imu_v1_vectors.py`) and both sides together.
   CMDeviceMotion.timestamp), 36 bytes.
 - **HELLO** (type 4, phone -> Frame, once a second): header + `rate_hz` f32 (the requested
   motion rate) + `name` 32 bytes UTF-8, zero-padded, cut on a character boundary;
-  48 bytes. A reader strips trailing zero bytes and decodes with replacement.
+  48 bytes. The cut is decided by the first byte that does not fit: when byte 32 continues
+  a character, the name ends before that character's first byte, otherwise all 32 bytes are
+  kept. A reader strips trailing zero bytes and decodes with replacement.
 - **Device frame:** CoreMotion's: x to the right of the screen, y up along the long side,
   z out of the screen.
 - A packet with a bad magic, another version, an unknown type or a length that does not
   match its type and count is dropped silently.
 
-Version history: v1 (2026-12-16), agreed between the Frame side and the app.
+Version history: v1 (2026-12-16), agreed between the Frame side and the app. Same day, no
+version change: the name cut above was clarified (a character ending exactly at byte 32 is
+kept; vector `hello_name_two_byte_ends_at_32`), as the Python encoder had dropped it.
+
+**Compatibility, measured 2026-12-16.** The app's tests pass all golden vectors (its agent's
+report: 11 valid, 8 invalid). Its Swift sender (synthetic motion, 100 Hz, built for macOS
+from the app's sources because this Mac has no simulator runtime) streamed for 60 s to
+`tools/imu_check.py` on the Frame over the tailnet: the sender sent 6660 packets (6001
+SAMPLES, 60 HELLO, 599 PONG); the Frame received 6660, 0 lost, 0 duplicate, 0 bad, 599
+pings answered, 100.0 Hz, largest gap 10 ms, |gravity| 1.000 g. The same through
+`tools/fake_phone.py`: 3659 of 3659 packets, 100.0 Hz.
+
+## The Frame side
+
+| file | |
+|---|---|
+| `fip/imu_proto.py` | the wire protocol, the only packer/unpacker |
+| `fip/imu.py` | `ImuReceiver` (UDP thread, pings, statistics), `fit_clock` (the clock sync), `ImuBuffer` (samples in Frame time), `RawLog`, the mDNS `Advertiser`, `python -m fip.imu record` |
+| `fip/imu_frame.py` | the device, screen and world frames, gravity and acceleration conventions: the only place for them |
+| `fip/fusion.py` | `ImuPoseFilter`, the error-state Kalman filter (below) |
+| `fip/imu_calib.py` | time offset and convention checks against the cameras |
+| `fip/sources/imu.py` | `ImuLog`: a recorded `imu.bin` read back, clock refitted over the whole log |
+| `fip/imu_synth.py` | synthetic motion and IMU readings (fake phone, simulation) |
+| `tools/imu_check.py` | live diagnostic |
+| `tools/fake_phone.py` | the phone side in Python: synthetic motion or a replayed pose log |
+| `tools/imu_sim.py` | camera-only against fused, on recorded motion |
+| `tools/imu_calib.py` | time offset and conventions from a pose log and an IMU log |
+| `tools/render_lag.py` | lag and shake of a live session's drawn overlay |
+
+### Clock sync
+
+The phone stamps samples with CoreMotion's clock (seconds since boot); the Frame works in
+CLOCK_MONOTONIC. The receiver pings the phone about 10 times a second; each PONG is one
+NTP-style reading: offset = mid(t1, t4) - mid(t2, t3), round trip = (t4 - t1) - (t3 - t2).
+`fip.imu.fit_clock` keeps the reading with the shortest round trip of each 2 s bin (Wi-Fi
+only ever adds delay), drops bins whose shortest round trip is more than max(1 ms, the
+overall shortest) above the overall shortest, and fits a line (offset and drift) through
+the rest once they span 10 s (drift clamped to ±500 ppm); before that, the median offset
+and no drift. Live it uses the last 60 s; `ImuLog` uses the whole take. A reading is wrong
+by at most half its round trip, and in fact by half the difference between the two
+directions' delays, which no ping can see (tests: an uplink 6 ms slower puts the samples
+3 ms late). That residual, and any difference between when CoreMotion stamps a sample and
+when the cameras stamp a frame, is what `--imu-shift` corrects (Timing, below).
+
+Measured 2026-12-16:
+
+| path | rate | loss | shortest RTT | scatter of the kept readings | clock error against truth |
+|---|---|---|---|---|---|
+| jupiter loopback, fake_phone (2% packets dropped on purpose) | 97 Hz | 30 of 1216, all counted | 0.1 ms | <0.01 ms | under 0.1 ms after 5 s |
+| Frame loopback, fake_phone (same) | 97 Hz | 46 of 1797 counted | 0.1 ms | 0.01 ms | max 0.07 ms after 5 s, 29 readings |
+| jupiter -> Frame, tailnet via DERP relay, fake_phone | 100.0 Hz | 0 of 3659 | 32.7 ms | 0.52 ms | unknown (two machines); bounded by ±16 ms |
+| jupiter -> Frame, same path, the app's Swift sender | 100.0 Hz | 0 of 6660 | 32.2 ms | 0.45 ms | unknown; bounded by ±16 ms |
+
+The truth comparisons ran the fake phone on the same machine with a known offset and
+drift (`fake_phone.py --clock-offset 1000 --clock-drift 20`, `imu_check.py --truth-offset
+1000 --truth-drift 20`); the drift came out at -20.0 to -20.3 ppm. **Not measured:** the
+phone on the Frame's Wi-Fi (no phone was available); the RTT there should be a few ms, not
+33 ms, which tightens the bound accordingly.
+
+The receiver used 0.83 s of CPU in 31 s on the Frame at 100 samples/s (about 3% of one of
+its four cores; `/proc/PID/stat`, fake phone at 100 Hz, batches of 2).
+
+### Discovery
+
+The receiver runs `avahi-publish -s "Steam Frame IMU" _fipimu._udp PORT` (SteamOS ships it;
+it talks to the running avahi daemon, which is also what UxPlay needs, docs/live-test.md
+step 0) and stops it when it closes; on Linux the child is also told to die with its
+parent (`PR_SET_PDEATHSIG`), as a killed receiver once left one running. Checked on the Frame
+2026-12-16: `avahi-browse -rtp _fipimu._udp` listed the service on the `wlanap` and
+`tailscale0` interfaces (and the app's Bonjour browser found `imu_check.py`'s advertisement
+on this Mac, through `dns-sd`). Whether the phone sees it on the Frame's Wi-Fi is **not
+measured**; the app also takes a typed host.
+
+### Frames and conventions (`fip/imu_frame.py`)
+
+- Device frame (CoreMotion): x right, y up along the long side (the Dynamic Island end),
+  z out of the screen. Screen frame (`fip.pose`, the tracker's poses): +x along the long
+  side towards the island, +y along the short side, +z out of the screen. So screen x =
+  device y, screen y = -device x, screen z = device z (`SCREEN_FROM_DEVICE`).
+- Gravity is the earth's pull in g, (0, 0, -1) face-up; the world is SteamVR's standing
+  universe, +y up.
+- User acceleration: the accelerometer reads -1 g on z face-up at rest (Apple's documented
+  reading), i.e. minus the specific force, so the user acceleration (total minus gravity) is
+  taken as minus the physical acceleration: a_world = -9.81 * R_world_device @ u.
+
+All of this follows Apple's documentation and the tracker's code; **none of it is verified
+on this phone yet.** `tools/imu_calib.py` measures each from a take (move the phone about
+all three axes and back and forth for 20-30 s in view): the fitted screen_from_device and
+its angle to the convention (near 0 if it holds, near 180 if device x and y are the other
+way), gravity turned into the world against world down, and the slope of the cameras'
+acceleration against the IMU's (about -1 if the sign holds). On synthetic data with known
+answers it recovers a 12 ms offset within 3 ms, the frames within 2 degrees, a device frame
+turned 180 degrees, and the sign (tests/test_imu_calib.py). If a check fails on the real
+phone, change `fip/imu_frame.py` (or pass `--imu-filter acc_sign=1`) and nothing else.
+
+### Fusion (`fip/fusion.py`)
+
+An error-state Kalman filter with the same interface as the camera filters. Nominal state:
+position and velocity (world), world_from_device rotation, gyro bias and accelerometer bias
+(device frame); 15-dimensional error state.
+
+- **Propagation** through every IMU sample, each held until the next: the rotation turns by
+  the bias-corrected rotation rate, velocity and position follow the user acceleration
+  turned into the world.
+- **Correction** by each camera pose (rotation turned into world_from_device, position),
+  with KalmanPoseFilter's anisotropic noise (in-plane 0.6 mm, depth 1.5 mm, tilt 1.5 deg,
+  spin 0.5 deg; x2 for mono poses); it corrects all five parts.
+- **Late poses**: a pose is ready 50-100 ms after its capture. The filter keeps its
+  posterior at the last capture time (the anchor); a new pose is fused there after
+  propagating through the IMU samples between the two capture times. The drawn pose is the
+  anchor carried through every newer sample (the head), then extrapolated to the render time
+  with the newest rotation rate, the velocity and the acceleration smoothed over 30 ms.
+- **Smoothness**: the step each correction makes in the drawn pose is spread over `blend`
+  (0.1 s), and so is the step when newly arrived samples move the head away from where the
+  extrapolation had it (`head_blend`, 0.1 s): without the latter the drawn position jumped
+  at every packet (simulation below).
+- **Outliers**: a pose more than 45 degrees or 0.15 m from the prediction (a flipped
+  identity, a misfit) is not fused; after 5 in a row the filter starts over from the camera.
+  The biases survive a restart.
+- **Fallback**: the camera-only filter (KalmanPoseFilter, `--filter-class`) always runs too.
+  With no IMU sample for 0.15 s, or no camera pose for 0.5 s, the overlay draws the camera
+  filter's pose; switching either way fades over 0.15 s.
+
+Process noise defaults (`--imu-filter K=V`): gyro 0.002 rad/s/sqrt(Hz), gyro bias walk 2e-4,
+acceleration 0.03 m/s^2/sqrt(Hz), its bias walk 0.001, initial acceleration bias 0.05 m/s^2.
+They were tuned in the simulation below, whose IMU noise is an assumption (0.15 deg/s and
+0.01 g per sample, biases 0.3 deg/s and 0.01 g), not this phone's.
+
+### Timing
+
+Three clocks meet: the cameras' stamps (ft-camd's CLOCK_MONOTONIC_RAW, converted; live
+moves them by `--time-shift`, -14 ms in the sessions so far, to match the head poses), the
+head poses (CLOCK_MONOTONIC) and the IMU (the phone's clock through the sync). The sync
+leaves half the path asymmetry; CoreMotion's own timestamp may mark another point of a
+sample's interval than the fusion assumes (it holds a sample from its time until the
+next); and the camera stamps may differ from the true exposure time by whatever
+`--time-shift` did not catch. Their sum is one residual offset between IMU and camera
+times, which `--imu-shift MS` adds to the IMU times. `tools/imu_calib.py` measures it by
+cross-correlating the angular speed |gyro| with the cameras' (independent of the frames).
+**It has not been measured with the real phone.** In the simulation (t15, synth camera
+poses, uplink symmetric) a deliberately wrong shift of 8 ms gave a moving error of
+2.76 / 4.68 mm against 2.79 / 4.78 mm for the default run: no measurable harm on that
+mostly slow motion, which says more about the motion than about the real phone.
+
+## Simulation: camera-only against fused
+
+`tools/imu_sim.py` replays real phone motion from live pose logs (the tracker's poses
+smoothed non-causally, sigma 30 ms) with the logs' real capture and ready times, a
+simulated IMU at 100 Hz (noise and bias as above, a phone clock 20 ppm off), batches of 2
+samples, Wi-Fi delay 3 ms + exponential 4 ms with 1% of packets 50 ms late, 2% loss, the
+uplink 2 ms slower (a 1 ms sync bias), and a clock synced through `fit_clock`. Render at
+90 Hz; camera-only draws KalmanPoseFilter at tick + 30 ms (live's `--lead`), fused at tick +
+20 ms; both are scored against the motion at tick + 20 ms (display delay, **unverified**).
+`--camera synth` gives the camera poses KalmanPoseFilter's noise around the smooth motion;
+`--camera real` uses the logs' raw poses (real noise, but the truth is made of them).
+Corner error in mm (median / p90), lag in ms, shake = corner second difference per tick in
+mm (median / p90). 2026-12-16, 20 stretches of 1-15 s each:
+
+| log | camera poses | filter | error | moving error | lag | shake |
+|---|---|---|---|---|---|---|
+| t15 (mostly slow) | synth | camera-only | 1.80 / 3.13 | 4.88 / 15.35 | 116 | 0.017 / 0.83 |
+| | | fused | 1.95 / 3.34 | **2.79 / 4.78** | **15** | 0.145 / **0.46** |
+| t15 | real | camera-only | 0.77 / 2.30 | 4.86 / 15.93 | 120 | 0.022 / 0.32 |
+| | | fused | 1.34 / 2.62 | **2.47 / 4.62** | **22** | 0.094 / 0.37 |
+| t13, t14, t16 (more motion) | synth | camera-only | 2.98 / 9.66 | 4.30 / 13.78 | 117 | 0.026 / 1.06 |
+| | | fused | **2.41 / 4.80** | **2.80 / 5.64** | **17** | 0.275 / **0.87** |
+| t13, t14, t16 | real | camera-only | 2.57 / 9.97 | 4.06 / 13.90 | 116 | 0.023 / 0.90 |
+| | | fused | **1.97 / 4.37** | **2.43 / 5.46** | **20** | 0.220 / **0.86** |
+
+Variations on t15 (synth camera poses), fused: 50 Hz unbatched IMU: moving 3.35 / 5.36,
+lag 20; a poor network (10% loss, 15 ms delay tail, uplink 8 ms slower, batches of 4):
+moving 5.87 / 10.77, lag 19, overall 2.78 / 6.65 (camera-only 1.77 / 3.16): on a bad link
+the IMU barely helps.
+
+What it says: the IMU takes the overlay's lag from about 116 ms to 15-22 ms and cuts the
+error in motion by 2-3x at the p90. At rest the camera-only filter is steadier tick to tick
+(median shake 0.02 mm against 0.1-0.3 mm: it hardly moves at all, which is also why it
+lags), while the fused overlay's worst steps are no larger than the camera's 30 Hz steps.
+Whether the remaining 0.1-0.3 mm per tick is visible, and how a real hand and the real
+IMU compare with this simulation, needs the headset. The simulated motion is the
+tracker's own smoothed (anything faster than about 5 Hz is gone, and its residual wiggle is
+partly tracker noise), so these numbers are a comparison of the two filters on plausible
+motion, not a prediction of the live result.
+
+## Using it
+
+### First check with the real phone (seconds)
+
+On the Frame (nothing else may listen on the port; not while `fip.live --imu` runs):
+
+```sh
+cd ~/frame-iphone && .venv/bin/python tools/imu_check.py          # Ctrl-C to stop
+```
+
+Start streaming in the app (Bonjour should show "Steam Frame IMU"; otherwise type the
+Frame's Wi-Fi address). One line a second: the rate against the HELLO's requested rate,
+loss, the largest gap, the clock (shortest round trip, drift, scatter), the samples' age on
+arrival, and |gyro| (near 0 with the phone still), |g| (about 1.000) and |user
+acceleration|. Then lock the phone or switch apps and watch whether the rate holds
+(background streaming, the app's side).
+
+### Live
+
+```sh
+frame/live.sh --imu [PORT] [--imu-shift MS] [--imu-log FILE] [--imu-filter K=V] ...
+```
+
+`--imu` (default port 38800) starts the receiver and the mDNS advertisement and draws the
+fused pose; without IMU data the overlay is drawn as before (camera-only). Every 5 s the
+status adds a line: the phone's address, rate, loss, largest gap, clock, which filter is
+drawing (`fused`/`camera`), how many poses were fused, rejected and restarted. `--render-log`
+lines get `src`. `--imu-log FILE` keeps every datagram for `tools/imu_calib.py FILE` with
+the session's `--pose-log`.
+
+### Recording (`FIP_IMU=1 frame/record.sh ...`)
+
+`fip.imu record` runs next to the take as `fip/mirror_rec.py` does (host Python, same
+staging in /dev/shm, stopped by its pid with SIGINT, which writes `imu.json`): `imu.bin`
+(every datagram with its time) and `imu.json` (rate, loss, clock fit). About 7.6 KB/s at
+100 Hz in batches of 3 (a 10 s test on the Frame: 76 kB). `RecordingSource(...).imu` is an
+`ImuLog`. `record.sh` refuses to start when the port is taken. The recorder was run on the
+Frame on its own (10 s, fake phone, 999 samples, 0 lost, read back by `ImuLog`); **a full
+`record.sh` take with `FIP_IMU=1` has not been run** (it needs the headset worn and the
+phone).
+
+### Battery
+
+Streaming in the background relies on the app's location background mode (the app's
+README). Its battery cost is **not measured**.

@@ -29,6 +29,8 @@ cd ~/frame-iphone
 frame/setup.sh                 # once: .venv (numpy, OpenCV, pyopenvr; sees system gi), pose logger
 frame/airplay.sh &             # the AirPlay receiver (needs avahi publishing, see below)
 frame/live.sh                  # the overlay; --no-mirror or --test-pattern for a test card
+frame/live.sh --imu            # ... fused with the phone's IMU (FrameMotion app, docs/imu.md)
+.venv/bin/python tools/imu_check.py   # is the phone's IMU arriving? (rate, loss, clock)
 ```
 
 Everything stays in the checkout: the venv, the build, recordings (`~/frame-iphone-rec`).
