@@ -177,12 +177,14 @@ struct ContentView: View {
                         .keyboardType(.URL)
                         .submitLabel(.done)
                         .focused($isHostFieldFocused)
+                        .disabled(controller.isRunning)
                         .frame(minHeight: 44)
                         .padding(.horizontal, 12)
                         .background(Color(.tertiarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .opacity(controller.isRunning ? 0.6 : 1.0)
 
-                    if !controller.manualHost.isEmpty {
+                    if !controller.manualHost.isEmpty && !controller.isRunning {
                         Button {
                             controller.clearManualHost()
                         } label: {
@@ -195,7 +197,11 @@ struct ContentView: View {
                     }
                 }
 
-                if controller.hasInvalidManualHost {
+                if controller.isRunning {
+                    Text("Pro změnu adresy nejdřív zastavte odesílání.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if controller.hasInvalidManualHost {
                     Text("Zadaná adresa nemá platný tvar. Zkontrolujte ji a zkuste to znovu.")
                         .font(.footnote)
                         .foregroundStyle(.red)

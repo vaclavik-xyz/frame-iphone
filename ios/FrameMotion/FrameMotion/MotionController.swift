@@ -97,7 +97,6 @@ final class MotionController: ObservableObject {
             if !suppressHostPersistence {
                 UserDefaults.standard.set(manualHost, forKey: Self.manualHostDefaultsKey)
             }
-            handleTargetChanged()
         }
     }
 
@@ -191,15 +190,15 @@ final class MotionController: ObservableObject {
     }
 
     var activeEndpoint: NWEndpoint? {
-        if let manual = parsedManualEndpoint {
-            return manual.endpoint
+        if isUsingManualHost {
+            return parsedManualEndpoint?.endpoint
         }
         return discoveredFrames.first?.endpoint
     }
 
     var activeTargetDisplayName: String? {
-        if let manual = parsedManualEndpoint {
-            return manual.displayLabel
+        if isUsingManualHost {
+            return parsedManualEndpoint?.displayLabel
         }
         return discoveredFrames.first?.name
     }
@@ -386,6 +385,7 @@ final class MotionController: ObservableObject {
         guard activePreviewState == nil else { return }
         foregroundState = state
         if state == .foreground {
+            motionPermissionDenied = false
             refreshMotionAuthorization()
             locationPermission = backgroundKeepAlive.authorizationState
         }
@@ -423,8 +423,6 @@ final class MotionController: ObservableObject {
     }
 
     private func refreshMotionAuthorization() {
-        let authStatus = CMMotionActivityManager.authorizationStatus()
-        motionPermissionDenied = (authStatus == .denied || authStatus == .restricted)
         let hasFrame = CMMotionManager
             .availableAttitudeReferenceFrames()
             .contains(.xArbitraryCorrectedZVertical)
@@ -455,7 +453,8 @@ final class MotionController: ObservableObject {
             guard let self else { return }
             if let nsError = error as NSError?,
                nsError.domain == CMErrorDomain,
-               nsError.code == Int(CMErrorMotionActivityNotAuthorized.rawValue) {
+               nsError.code == Int(CMErrorNotAuthorized.rawValue)
+                || nsError.code == Int(CMErrorMotionActivityNotAuthorized.rawValue) {
                 Task { @MainActor [weak self] in
                     self?.motionPermissionDenied = true
                     self?.stopStreaming()
@@ -503,15 +502,6 @@ final class MotionController: ObservableObject {
             }
             udpStreamer.updateMode(isSynthetic: isSynthetic)
             startMotionSource()
-        }
-    }
-
-    private func handleTargetChanged() {
-        guard activePreviewState == nil, isRunning else { return }
-        if activeEndpoint != nil {
-            startStreaming()
-        } else {
-            stopStreaming()
         }
     }
 

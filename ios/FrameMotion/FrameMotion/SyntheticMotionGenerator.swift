@@ -71,10 +71,10 @@ final class SyntheticMotionGenerator {
             z: (qNext.z - qPrev.z) / (2.0 * dt),
             w: (qNext.w - qPrev.w) / (2.0 * dt)
         )
-        // conj(q) = (-x, -y, -z, w)
-        let wx = 2.0 * (-qNow.x * dq.w + qNow.w * dq.x - qNow.z * dq.y + qNow.y * dq.z)
-        let wy = 2.0 * (-qNow.y * dq.w + qNow.z * dq.x + qNow.w * dq.y - qNow.x * dq.z)
-        let wz = 2.0 * (-qNow.z * dq.w - qNow.y * dq.x + qNow.x * dq.y + qNow.w * dq.z)
+        // conj(q) = (-x, -y, -z, w); body-frame angular velocity omega = 2 * conj(q) * dq/dt
+        let wx = 2.0 * (-qNow.x * dq.w + qNow.w * dq.x + qNow.z * dq.y - qNow.y * dq.z)
+        let wy = 2.0 * (-qNow.y * dq.w + qNow.w * dq.y + qNow.x * dq.z - qNow.z * dq.x)
+        let wz = 2.0 * (-qNow.z * dq.w + qNow.w * dq.z + qNow.y * dq.x - qNow.x * dq.y)
 
         // CoreMotion gravity for flat face-up device is (0, 0, -1) g in world frame.
         // Rotate world (0, 0, -1) into body frame using conj(q): v_body = conj(q) * v_world * q.
