@@ -375,3 +375,143 @@ The options cost 3-26 ms a step, most while searching (no-phone +24 ms: CornerNe
 coarse patch) and on the free-apps takes; the 1-2 points of score they lose in wall time come
 from that (fewer sets processed: 3246-3268 against 3776-3822 results). Not yet tried: running
 `blob_corners` only every few sets while nothing is tracked, or CornerNet v7-small for it.
+
+## Synthetic renderer (2026-12-16)
+
+Why: every real view is one person's hands in one room, labelled by the tracker or by
+CornerNet pseudo-labels, and nothing labels where fingers cover the screen. `fip/synth`
+renders stereo views with exact labels: an iPhone 17 Pro Max slab (rounded body, display
+158.4 x 72.9 mm with rounded corners and the Dynamic Island, black bezel, metal band, back
+glass, full-width camera plateau with three lenses) held by articulated hands, ray-traced
+through each side camera's own KB4 model (`fip.camera.Camera.unproject` per pixel, so the
+picture bends exactly as `Camera.project` puts the labels), over real background pairs.
+
+**Hands.** A procedural articulated hand (`fip/synth/hand.py`): palm, four fingers with
+three phalanges, a thumb with a two-angle base and its own flexion axis, a forearm bare or
+in a sleeve, all tapered capsules joined per hand by a smooth minimum; size 0.82-1.18 of an
+adult hand, finger thickness 0.85-1.2, IR albedo 0.3-0.75. No third-party data or model:
+MANO (the usual parametric hand) is licensed for non-commercial research only and needs a
+registration, and no openly licensed articulated hand mesh was needed for capsule-level
+silhouettes. No public hand dataset, texture or video is used. Grasps
+(`fip/synth/scene.py`): one hand with the thumb on or over the screen; two-hand portrait
+typing; landscape (hands at the ends); a card pinch (thumb on the glass, index under the
+back); a pointing finger over the screen (the other hand holding the phone half the time);
+the phone alone; any of them shown from the back (15%). Thumb and finger poses are
+sampled from each digit's own reachable set (a digit tip touching the glass or hovering up
+to 3 cm, or wrapping the far edge / resting on the back) and kept out of the phone (deepest
+sinking <= 4 mm); forearms point towards an elbow below the head. 8% of scenes add a pen.
+
+**Look.** A headlight at the camera (the side cameras' IR illumination, 1/(r^2 + 0.12^2))
+and a room ambient; skin with wrapped Lambert and a faint specular; the display emitting
+500-2500 DN for white (saturated) with a glow, or dark mode; glass glints and an optional
+glare streak; content kinds white (with a browser toolbar half the time), light app, dark
+mode, home screen, video, black (OLED on), off, keypad (bright round buttons with dark gaps)
+and pill (dark page with big white pills; the last two are the finger net's failure cases,
+docs/fingers.md); an auto-exposure-like gain (log-normal, sigma 0.25) and gamma on the
+whole image, lens blur, read and shot noise, motion blur (a smear along the phone's image
+motion, 40% of scenes), JPEG 85-95. Backgrounds: both cameras of one set of a recording
+without a phone, turned about the principal point half the time; only the 2026-12-12
+no-phone take (104 sets) is available on GB10, so the room is the real data's room
+(other rooms are not covered by this).
+
+**Labels** (`fip/synth/labels.py`, `tools/synth_render.py`), per view in
+`tools/nn_export.py`'s manifest format, so `nn_train.py` / `corner_train.py` read synthetic
+directories as they are: `corners` (null for the back and for views without the phone),
+`outline` (the same four points whatever the facing), `display_corners`, `island`, `front`,
+`pose` and `label_pose` (4 x 4, head frame), and `mask`, a PNG of classes (display, island,
+bezel, frame, back, plateau, skin, sleeve/pen). The labelled rectangle is the tracker's, not
+the display: 0.90 x `DEFAULT_SIZE` (the real labels' scale 0.88-0.92) with its +x edge
+6.2 mm above the island's centre, as measured on real views (docs/detection.md, "Where to
+draw"); a first version that put it 1.5 mm inside the display's edge left the island 3 mm
+too close to the edge on a sheet next to real views. Seen on synthetic views, the networks
+trained on real data follow the lit area's edges (the full 158.4 mm display) where the
+label ends 13 mm short: on the real phone the lit area itself ends there (a toolbar or dock
+at the bottom of the flash page and the notes), so on lit screens the real labels and the
+lit area coincide and only synthetic views separate the two. `tests/test_synth.py` covers
+the geometry, kinematics and labels without torch; `tests/test_synth_render.py` checks
+that the traced display matches the projected outline (IoU > 0.97 in both cameras).
+`tools/synth_grid.py` samples synthetic views on the finger net's grid (`plane_maps` with the
+label's pose, as live) with exact finger cells; `tools/finger_train.py --synth` mixes them
+in. Sheets: `tools/synth_sheet.py`.
+
+**Render throughput** (GB10, torch CUDA in `~/fip-synth/.venv`, the GPU shared with a resident
+LLM server): one process 0.1-0.3 s per view without blur, about 1 view/s with scene sampling
+and file writing; six processes 3.5-5 views/s together (CPU-bound per process). The training
+set, 6000 scenes = 11862 views (10052 with a label, 1810 backs), took 56 min. A first version
+(2 x 2 rays everywhere, sub-frame motion blur, the whole image traced whenever an arm left
+the field of view) managed 1 view/s in all.
+
+### Does it help? A/B on held-out real takes (2026-12-16)
+
+Every arm fine-tuned the current models the same way on GB10 (20 epochs, lr 5e-4 for the
+screen and corner nets, 30% dark-synth, the real data of screen-d2 / corners-d1 with the dark
+takes at weight 2), with (**y1**) or without (**r1**, the control) the synthetic views at
+weight 0.5 (about 35% of samples). Held out of everything: the dark takes' sets >= 600,
+inhand-desk >= 300, flash >= 1100, the bench takes. Offline on GB10 (`tools/dark_eval.py`
+whole tracker with blob + unlit; `tools/views_eval.py` whole-image search):
+
+| seg + corners | dark >= 600: posed / stereo / flips | label err twohands / dark / still (px, median) | noise p90 twohands / dark / still (mm) | inhand-desk found / err (px) | flash err (px) | synthetic val found (dark / white) |
+|---|---|---|---|---|---|---|
+| d2 + d1 (current) | 904 / 92.3% / 0 | 2.74 / 3.62 / 1.89 | 4.87 / 10.91 / 11.33 | 93.9% / 1.14 | 1.46 | 44% / - |
+| r1 + r1 (real only) | 904 / 92.1% / 1 | 2.53 / 3.22 / 1.83 | 5.32 / 9.48 / 9.82 | 95.5% / 1.10 | 1.43 | 47% / 60% |
+| y1 + y1 (real + synthetic) | 902 / 93.9% / 0 | 2.85 / 3.27 / 1.97 | 6.97 / 8.99 / 11.41 | 97.5% / 1.17 | 1.98 | 74% / 78% |
+| d2 + y1 | 904 / 90.6% / 0 | 2.82 / 3.35 / 1.93 | 7.44 / 10.34 / 11.61 | 93.9% / 1.15 | 1.93 | 60% / - |
+| y1 + d1 | 902 / 91.3% / 0 | 2.72 / 3.55 / 1.91 | 6.47 / 9.75 / 11.38 | 97.5% / 1.20 | 1.59 | 53% / - |
+
+The synthetic corner net (corners-y1) places real corners worse (flash 1.46 -> 1.93 px,
+more noise on twohands): on synthetic lit screens the lit area runs 13 mm past the label's
+end, on real ones it does not (above), so it learns to rely on geometry the real views
+rarely contradict. The synthetic screen net (screen-y1) finds more of the held-out
+inhand-desk views (93.9 -> 97.5%) at the same corner error, and leaves 2 dark-content sets
+unposed. False candidates on the 2026-12-12 no-phone views fell from 0.23 to 0.14 per view
+with screen-y1, but those views are the synthetic backgrounds, so that number is not a
+held-out one. On the synthetic val shard (509 views, own seed) the y1 nets are far better,
+as expected in their own domain; the current nets find only 20-60% of synthetic phones and
+put their corners 7-10 px off, mostly on the lit display's edge instead of the label's.
+
+**Frame bench** of screen-y1 + corners-d1 (blob + unlit, gate on, `--step-ms 33`, models in
+the Frame's `~/fip-synth-models`, results in `~/fip-synth-bench/`): `bench/takes.json` score
+**22.10** (miss 17.65%, false 32/7200, flips 0) against 22.18 for d2 + d1 (17.73%, 32, flips
+2): real-content 21.1 vs 21.3% miss, flips 0 vs 2, posed 841 vs 832; free-apps posed 799 /
+712 vs 787 / 702; inhand-desk and flash miss unchanged. Within the run-to-run noise of
+earlier repeats (0.04-0.06) plus a little. `bench/takes-dark.json`: 66.71% miss against
+66.26% (twohands 52.3 vs 54.7%, dark-content 89.1 vs 87.7%, still-desk 64.5 vs 61.9%).
+
+**Verdict for the tracker's nets:** with these renders, synthetic data does not measurably
+improve the tracker on held-out real takes. screen-y1 is at best a small gain (more posed
+sets, fewer flips on real-content, more inhand-desk views found), corners-y1 a small loss;
+neither is made the default. Not measured: other hands and rooms (no such footage exists),
+which is where synthetic data should matter most.
+
+**Finger net** (`fingers-g2-w8`, the live default, fine-tuned 20 epochs at lr 1e-3 on its
+own data: r1 without, y1 with 10017 synthetic grid views at 35% of samples, y2 also with
+2032 views of a shard of dark / black / keypad / pill pages with mid-grey pill pages).
+Synthetic val (`tools/finger_grid_eval.py`, 418 views with a finger, 91 without): IoU 0.35
+(g2), 0.35 (r1), 0.82 (y1), 0.82 (y2); views without a finger that get a hole 55, 55, 15, 17.
+Real, held-out dark takes (`tools/finger_mask.py`, tracker d2 + d1, union, `max_hole=1.0`;
+sets with a hole of 0-35 / 35-50 / 50-67 / > 67% of the screen):
+
+| net | twohands sets 26-75 (keypad and pill pages; trained on by every net) | dark-content >= 600 | still-desk >= 600 |
+|---|---|---|---|
+| g2-w8 | 2 / 11 / 13 / 21 | 296 / 5 / 0 / 0 | 289 / 0 / 0 / 0 |
+| r1-w8 | 6 / 11 / 9 / 21 | 297 / 4 / 0 / 0 | 287 / 0 / 0 / 0 |
+| y1-w8 | 19 / 7 / 2 / 19 | 301 / 0 / 0 / 0 | 298 / 3 / 0 / 0 |
+| y2-w8 | 18 / 9 / 1 / 19 | 300 / 0 / 0 / 0 | 301 / 1 / 0 / 0 |
+
+Sheets (`out/synth/pick-*` in this worktree, GB10 `~/fip-synth/eval/pick-*`): on dark-content
+655-656 g2's hole includes a false patch in the dark gap under the text (37-41%, dropped by
+the 35% guard: the blink of docs/fingers.md) and y1's is the thumb alone (27%); on still-desk
+752-755 y1 covers the whole hand where g2 leaves parts of the fingers uncovered (hence larger
+holes, 35-38%); on keypad pages y1 cuts mostly the thumb (39% vs 53%, 33% vs 42%) but still
+a strip of the dark gap between the key columns; **the dark page with one big white pill
+(twohands 26-47) is not fixed** by y1 or y2 (88-94% hole). Lit truth (Frame, inhand-desk >=
+300, 602 views, union): g2 IoU 0.75 / precision 0.75 / recall 0.996, y1 0.65 / 0.64 / 0.999:
+y1's holes on a white screen are larger than the finger. So for the finger net synthetic
+data helps on dark screens (the visible gain of this work) and costs precision on lit ones;
+`fingers-g2-w8` stays the default until a live test decides.
+
+Models (gitignored, manifests in `models/`): GB10 `~/fip-synth/models` (`screen-{r1,y1}`,
+`corners-{r1,y1}`, `fingers-{r1,y1,y2}-w8`, `.onnx` + `.pt`); data `~/fip-synth/data`
+(`synth-a0..a5` training, `synth-val`, `synth-b0..b3` the dark/keypad/pill shard,
+`grid-*`); evaluations `~/fip-synth/eval`. Sheets of renders next to real views:
+`out/synth/sheet2-crops.jpg` (`tools/synth_sheet.py`, synthetic rows first).

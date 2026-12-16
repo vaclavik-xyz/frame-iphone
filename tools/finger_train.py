@@ -19,8 +19,14 @@ All of them shifted and scaled by a few cells (the tracked rectangle's error), w
 brightness, gamma, blur and noise. Takes held out of tools/finger_data.py stay out; --val
 takes are held out of training here and give the IoU printed per epoch.
 
+--synth DIR ... (tools/synth_grid.py output: rendered views on the grid with exact finger
+cells) adds a fifth kind of sample, drawn with probability --synth-p: a synthetic view with
+its exact label, every cell weighted (docs/network.md, "Synthetic renderer"). --init starts
+from a trained net of the same width (fine-tuning).
+
 usage: python tools/finger_train.py DATA_DIR --out models/fingers-g1.onnx [--epochs 60]
-           [--val TAKE_SUBSTR ...] [--width 16]
+           [--val TAKE_SUBSTR ...] [--width 16] [--init fingers-g2-w8.pt]
+           [--synth DIR ... --synth-p 0.35]
 """
 from __future__ import annotations
 
@@ -242,8 +248,36 @@ def photometric(x, rng):
     return (x + rng.normal(0, rng.uniform(0, 0.04), x.shape)).astype(np.float32)
 
 
-def make_sample(bank: Bank, split: str, rng, p=(0.4, 0.15, 0.25, 0.2)):
+class SynthBank:
+    """tools/synth_grid.py outputs: grid views and their exact finger cells."""
+
+    def __init__(self, dirs: list[str]):
+        imgs, fings = [], []
+        for d in dirs:
+            z = np.load(os.path.join(d, 'synth.npz'))
+            imgs.append(z['img'])
+            fings.append(z['finger'])
+        self.img = np.concatenate(imgs)
+        self.finger = np.concatenate(fings)
+
+    def __len__(self):
+        return len(self.img)
+
+
+def synth_sample(sb: SynthBank, rng):
+    k = int(rng.integers(len(sb)))
+    fh, fv = rng.random() < 0.5, rng.random() < 0.5
+    return (_flip(sb.img[k], fh, fv).astype(np.float32), _flip(sb.finger[k], fh, fv).astype(np.float32),
+            np.ones((H, W), np.float32))
+
+
+def make_sample(bank: Bank, split: str, rng, p=(0.4, 0.15, 0.25, 0.2), synth: SynthBank | None = None,
+                synth_p: float = 0.0):
     sp = bank.split[split]
+    if synth is not None and rng.random() < synth_p:
+        img, lab, wgt = synth_sample(synth, rng)
+        img, lab, wgt = jitter(img, lab, wgt, rng)
+        return photometric(img, rng)[None] - 0.5, lab[None], wgt[None]
     r = rng.random()
     wgt = np.ones((H, W), np.float32)
     lab = np.zeros((H, W), np.float32)
@@ -278,15 +312,16 @@ def make_sample(bank: Bank, split: str, rng, p=(0.4, 0.15, 0.25, 0.2)):
 
 
 class Data(torch.utils.data.Dataset):
-    def __init__(self, bank, split, n, seed=None):
+    def __init__(self, bank, split, n, seed=None, synth=None, synth_p=0.0):
         self.bank, self.split, self.n, self.seed = bank, split, n, seed
+        self.synth, self.synth_p = synth, synth_p
 
     def __len__(self):
         return self.n
 
     def __getitem__(self, k):
         rng = np.random.default_rng(None if self.seed is None else self.seed + k)
-        x, t, w = make_sample(self.bank, self.split, rng)
+        x, t, w = make_sample(self.bank, self.split, rng, synth=self.synth, synth_p=self.synth_p)
         return torch.from_numpy(np.ascontiguousarray(x)), torch.from_numpy(t), torch.from_numpy(w)
 
 
@@ -324,17 +359,27 @@ def main():
     ap.add_argument('--width', type=int, default=16)
     ap.add_argument('--val', nargs='*', default=['0118-base-flash-landscape', '05-use-thumb'])
     ap.add_argument('--workers', type=int, default=12)
+    ap.add_argument('--init', help='start from this state dict (.pt) of the same width')
+    ap.add_argument('--synth', nargs='*', default=[], help='tools/synth_grid.py output dirs')
+    ap.add_argument('--synth-p', type=float, default=0.35, help='probability of a synthetic sample')
     a = ap.parse_args()
     bank = Bank(a.data, a.val)
+    synth = SynthBank(a.synth) if a.synth else None
+    if synth is not None:
+        print('synthetic views %d (p %.2f)' % (len(synth), a.synth_p))
     for s in ('train', 'val'):
         sp = bank.split[s]
         print('%s: backgrounds %d, real %d, fingers %d' % (s, len(sp['bg']), len(sp['real']), len(sp['fingers'])))
     dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     net = FingerNet(a.width).to(dev)
+    if a.init:
+        net.load_state_dict(torch.load(a.init, map_location=dev, weights_only=True))
+        print('init from', a.init, flush=True)
     print('parameters %d' % sum(p.numel() for p in net.parameters()), flush=True)
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
-    dl = torch.utils.data.DataLoader(Data(bank, 'train', a.steps * a.batch), a.batch, num_workers=a.workers,
+    dl = torch.utils.data.DataLoader(Data(bank, 'train', a.steps * a.batch, synth=synth, synth_p=a.synth_p), a.batch,
+                                     num_workers=a.workers,
                                      persistent_workers=True)
     dv = torch.utils.data.DataLoader(Data(bank, 'val', 1024, seed=0), 64, num_workers=4)
     for ep in range(a.epochs):
