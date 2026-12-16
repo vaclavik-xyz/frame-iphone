@@ -12,6 +12,8 @@ A recording directory (made by frame/record.sh) holds:
 - ``poses.jsonl`` (optional): head poses from frame/poselog.
 - ``meta.json``: ``raw_minus_mono_ns`` (CLOCK_MONOTONIC_RAW minus CLOCK_MONOTONIC, measured
   at the start and end), and notes.
+- ``mirror.bin`` (optional, ``FIP_MIRROR=1``): the AirPlay mirror's frames, small and grey,
+  on CLOCK_MONOTONIC (fip/sources/mirror.py); ``mirror_at`` / ``mirror_nearest``.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import numpy as np
 from .. import factory_calib
 from ..camera import Camera
 from ..source import CameraFrame, FrameSet, PoseHistory
+from .mirror import MirrorLog
 
 SET_MAGIC = b'FHSET01'
 SET_HDR = struct.Struct('<8sII')
@@ -53,6 +56,15 @@ def index_sets(path: str) -> list[tuple[int, int]]:
             offs.append((off, nbytes))
             off += nbytes
     return offs
+
+
+def pack_set(frames) -> bytes:
+    """One FHSET01 record from [(name, image uint8 H x W, capture_ns, dqbuf_ns)] (for tests
+    and synthetic takes)."""
+    heads = b''.join(SET_CAM.pack(n.encode(), img.shape[1], img.shape[0], int(cap), int(dq))
+                     for n, img, cap, dq in frames)
+    pix = b''.join(np.ascontiguousarray(img, np.uint8).tobytes() for _, img, _, _ in frames)
+    return SET_HDR.pack(b'FHSET01\0', len(frames), SET_HDR.size + len(heads) + len(pix)) + heads + pix
 
 
 def parse_set(buf: bytes) -> list[tuple[str, int, int, int, int, np.ndarray]]:
@@ -97,6 +109,19 @@ class RecordingSource:
                          int(m['raw_minus_mono_ns']), int(m['raw_minus_mono_end_ns']))
         self.files = set_files(d)
         self.index = [(p, off, n) for p in self.files for off, n in index_sets(p)]
+        mp = os.path.join(d, 'mirror.bin')
+        self.mirror: Optional[MirrorLog] = MirrorLog(mp) if os.path.exists(mp) else None
+
+    def mirror_at(self, t_ns: int, latency_ns: int = 0):
+        """(mirror t_ns, grey) the phone showed at t_ns (a set's t_ns): the newest mirror
+        frame received by t_ns + latency_ns, latency_ns being AirPlay's delay from the
+        phone's screen to the recorder (estimated per take, tools/mirror_labels.py). None
+        without a mirror or frame."""
+        return None if self.mirror is None else self.mirror.at(t_ns + latency_ns)
+
+    def mirror_nearest(self, t_ns: int, latency_ns: int = 0):
+        """(mirror t_ns, grey) of the mirror frame received nearest t_ns + latency_ns."""
+        return None if self.mirror is None else self.mirror.nearest(t_ns + latency_ns)
 
     def cameras(self) -> dict[str, Camera]:
         return self._cams

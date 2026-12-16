@@ -7,7 +7,10 @@
 #        FIP_RECORD_HZ=N (at most N sets a second; unset: every set, about 83 MB/s at 30 sets/s),
 #        FIP_DARK=1 (also the near-black exposures, twice the data; they showed nothing of
 #        the phone in the 2026-12-12 survey, docs/measurements.md),
-#        FIP_STAGE=0 (write straight to disk instead of staging the take in /dev/shm)
+#        FIP_STAGE=0 (write straight to disk instead of staging the take in /dev/shm),
+#        FIP_MIRROR=1 (also the AirPlay mirror from frame/airplay.sh, grey, FIP_MIRROR_LONG px
+#        on the long side, default 320, as mirror.bin: fip/mirror_rec.py; FIP_MIRROR_PORT,
+#        default 38790)
 #
 # Staging: twice, recording at the full rate (about 83 MB/s) to disk ended with SteamVR's
 # compositor killed by SIGXCPU about 20 s in, roughly when the dirty pages reached the
@@ -29,6 +32,7 @@ shift 2
 note="$*"
 
 here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
 ft=${FRAMETOP:-$HOME/.local/share/frametop/releases/current}
 inbox="$ft/scripts/in-box"
 camd="$ft/hands/build/ft-camd"
@@ -47,11 +51,18 @@ case "${FIP_RECORD_HZ:-}" in ''|*[!0-9]*|0) [ -z "${FIP_RECORD_HZ:-}" ] || die "
 [ -x "$poselog" ] || die "build the pose logger first: (cd $here/poselog && $inbox make)"
 [ -x "$camd" ] && [ -x "$hands" ] || die "Frametop's ft-camd/ft-hands not found under $ft"
 pgrep -x vrserver >/dev/null || die "SteamVR is not running"
+mirror=${FIP_MIRROR:-0}
+mport=${FIP_MIRROR_PORT:-38790}
+if [ "$mirror" = 1 ]; then
+  [ -x "$repo/.venv/bin/python" ] || die "FIP_MIRROR=1 needs the venv: run frame/setup.sh"
+  ss -ltnH "sport = :$mport" | grep -q . || die "FIP_MIRROR=1: nothing listens on port $mport (start frame/airplay.sh)"
+fi
 
 if [ "$dir" != "$final" ]; then
   # about 2.8 MB a set (5.6 with dark frames), at most 30 sets a second, plus 1 GB to spare
   per_set=$((${FIP_DARK:-0} == 1 ? 5600 : 2800))
-  need_mb=$(( seconds * ${FIP_RECORD_HZ:-30} * per_set / 1000 + 1024 ))
+  # the mirror: under 3 MB/s at 60 frames a second of 320 px grey (docs/recording.md)
+  need_mb=$(( seconds * ${FIP_RECORD_HZ:-30} * per_set / 1000 + 1024 + (mirror == 1 ? seconds * 3 : 0) ))
   free_mb=$(df -m --output=avail /dev/shm | tail -1)
   [ "$free_mb" -gt "$need_mb" ] || die "/dev/shm has $free_mb MB free, the take needs about $need_mb MB (shorter take, lower FIP_RECORD_HZ, or FIP_STAGE=0)"
 fi
@@ -99,8 +110,18 @@ stop_poselog() {
   done
   return 0
 }
+mpid=
+stop_mirror() {   # by its own pid; it writes mirror.json on SIGINT
+  if [ -n "$mpid" ]; then
+    kill -INT "$mpid" 2>/dev/null || true
+    wait "$mpid" 2>/dev/null || true
+    mpid=
+  fi
+  return 0
+}
 stop_all() {
   stop_poselog
+  stop_mirror
   [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1 || true
   if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
     systemctl --user stop fip-camd.service 2>/dev/null || true
@@ -122,6 +143,13 @@ cp /persist/xrservice.json /persist/device_config.json "$dir/"
 off0=$(raw_minus_mono)
 start_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
 
+if [ "$mirror" = 1 ]; then
+  # host python (not in-box): the same CLOCK_MONOTONIC as the poses and the camera sets.
+  # Stopped (stop_mirror) once ft-hands ends, which can be up to SECONDS + 15 s; the cap is a backstop.
+  (cd "$repo" && exec .venv/bin/python -m fip.mirror_rec "$dir/mirror.bin" --seconds $((seconds + 20)) \
+     --port "$mport" --long "${FIP_MIRROR_LONG:-320}") 2>"$dir/mirror.log" &
+  mpid=$!
+fi
 "$inbox" "$poselog" "$dir/poses.jsonl" --seconds $((seconds + 3)) 2>"$dir/poselog.log" &
 plog=$!
 sleep 0.5
@@ -147,6 +175,7 @@ set -e
 [ "$timed_out" = 1 ] && rc=124
 stop_poselog
 wait "$plog" 2>/dev/null || true
+stop_mirror
 off1=$(raw_minus_mono)
 end_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
 journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"$dir/ft-camd.log" 2>/dev/null || true
@@ -154,13 +183,14 @@ journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"
 stop_all
 
 NAME="$name" NOTE="$note" SECONDS_="$seconds" OFF0="$off0" OFF1="$off1" START="$start_ns" END="$end_ns" \
-HZ="${FIP_RECORD_HZ:-}" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
+HZ="${FIP_RECORD_HZ:-}" MIRROR="$mirror" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
 import json, os, sys
 e = os.environ
 json.dump(dict(name=e['NAME'], note=e['NOTE'], seconds=float(e['SECONDS_']),
                start_mono_ns=int(e['START']), end_mono_ns=int(e['END']),
                raw_minus_mono_ns=int(e['OFF0']), raw_minus_mono_end_ns=int(e['OFF1']),
-               camd=e['CAMD'], record_hz=int(e['HZ'] or 0), frametop_release=e['FTREL'], ft_hands_rc=int(e['RC'])),
+               camd=e['CAMD'], record_hz=int(e['HZ'] or 0), frametop_release=e['FTREL'], ft_hands_rc=int(e['RC']),
+               mirror=e['MIRROR'] == '1'),
           open(sys.argv[1], 'w'), indent=1)
 EOF
 move_to_disk
