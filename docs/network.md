@@ -308,3 +308,70 @@ The candidates in the no-phone views are a bright, nearly square object in the h
 by d1/d2 with the flags or without); whether stereo's scale gate keeps them from posing is
 what the bench's false count (hard requirement 0/7200) will tell. Model files:
 `screen-{s1,s2,d1,d2}.onnx`, `corners-{s1,d1}.onnx` (+ `.pt`) on GB10 in `~/fip-dark/models`.
+
+### On the Frame bench, and the phone's dark side (2026-12-16)
+
+`tools/bench.py --step-ms 33` (deterministic: the Frame was throttled), the default
+`lit=true live.hold=0.4` unless noted, Kalman filter; the dark-take truth is
+`bench/takes-dark.json` (pseudo-labels, sets >= 600 held out of training):
+
+| seg + corners, HybridScreenNet options | takes.json score (miss %, false /7200) | flips | takes-dark miss % (posed /904) |
+|---|---|---|---|
+| v4 + v7-large | 22.22 (17.78, 32) | 0 | 100 (0) |
+| v4 + v7-large, blob + unlit | 34.39 (18.00, 118) | - | 96.56 (217) |
+| d1 + d1, blob + unlit | 229.88 (17.65, 1528) | - | 67.88 (900) |
+| d2 + d1, blob + unlit | 62.73 (17.73, 324) | 2 | 66.26 (898) |
+| **d2 + d1, blob + unlit, acquisition content gate** | **22.18 (17.73, 32)** | 2 | **66.26 (898)**; smoothed truth 53.96 |
+| v4 + v7-large, gate | 22.22 (17.78, 32) | 0 | - |
+
+(Rows 1-4 measured by the orchestrating session from `~/frame-iphone`, the rest from
+`~/fip-dark2` with the same models and code apart from the gate.) The 32 false ticks are one
+set of the 0118 no-phone take, acquired through the lit-quad path; with `lit=false
+live.hold=0.8` the gate removes them as well (d2 + d1: false 0/7200 on both no-phone takes,
+v4 + v7: 18.34, false 0).
+
+**The false shows** of d2 + d1 (292 ticks, 39 posed sets: 2314 no-phone take, sets 0-6 and
+392-424) are a phone held in two hands with its dark glass to the cameras: at full size
+edge-to-edge black glass with rounded corners, glare across it and short reflections along one
+short end, no camera plateau, so most likely the front with the screen off (stereo rms
+0.8-2.3 mrad, scale 0.87-0.94: geometrically it is the phone). An OLED showing black looks the
+same as a switched-off one, and the flash takes trained on as screens contain black phases, so
+no detector of the outline can tell them apart. Hence a gate in the tracker
+(`PhoneTracker(acquire_content=(70, 40))`, default on): acquiring without the island
+(`_by_net`, `_steady`), every chosen view must show a lit screen (median grey >= 70 inside the
+quad, rectified to 32 x 64 and shrunk to 84%) or content (90th percentile - median >= 40).
+Tracking is not gated: a screen going black keeps its pose by continuity. It passes 99.6% of
+the labelled dark-mode views and 96.2% of the lit/flash ones (the rest: the flash page's black
+phases); on the held-out dark sets the GB10 replay still poses 904/904. No footage of the
+phone's back exists outside the two bench no-phone takes (the 2026-12-12 no-phone take shows a
+glass in the hand), so a learnt screen-vs-back verifier was not trained; the gate needs no
+negatives.
+
+**The 4-7 mm on the dark takes** (still-desk: phone lying still) is mostly the truth's own
+noise: every pseudo-labelled set is a stereo fit on its own, and from one set to the next the
+labels turn 2.5 deg / move 4.5 mm along the normal (median) where the tracker's raw poses
+turn 1.5 deg / 2.2 mm. `tools/smooth_labels.py` (straight-line position fit and chordal-mean
+rotation over +-3 sets; `bench/labels-dark-smooth/`, `bench/takes-dark-smooth.json`) brings the
+labels to 0.4-0.5 deg / 0.5-0.8 mm; against them the raw-pose corner error falls from 5.75 to
+4.45 mm (still-desk) and 4.63 to 3.24 mm (twohands), and the bench's dark miss from 66.26% to
+53.96%. What remains on still-desk is a constant offset of about 3 mm (-1.7 mm along the long
+side, +1.2 across, +2.4 along the normal) between corners-d1's corners and corners-s1's (which
+made the labels) plus the tracker's jitter: corner placement, not a gross tracker bias, and
+not a screen-vs-bezel offset (that would show as a scale difference: 0.895 against 0.902).
+
+**Step time** (wall time, Frame cool at 45-51 C, default `lit=true live.hold=0.4`, gate on,
+two interleaved runs each): v4 + v7-large scores 22.21 / 21.82 (false 0), d2 + d1 + blob +
+unlit 24.08 / 23.08 (false 0, flips 2 / 0). Median / p90 step per take, ms:
+
+| take | v4 + v7-large | d2 + d1, blob + unlit |
+|---|---|---|
+| real-content | 62-63 / 100-107 | 74-77 / 119-122 |
+| flash | 91-92 / 133-134 | 104-108 / 156-163 |
+| inhand-desk | 69 / 82-84 | 72-76 / 86-91 |
+| free-apps (2314, 0118) | 72, 83-87 / 115-142 | 98, 91-100 / 157-166 |
+| no-phone (2314, 0118) | 51-52, 63-64 / 69-99 | 76, 80-81 / 103-121 |
+
+The options cost 3-26 ms a step, most while searching (no-phone +24 ms: CornerNet on every
+coarse patch) and on the free-apps takes; the 1-2 points of score they lose in wall time come
+from that (fewer sets processed: 3246-3268 against 3776-3822 results). Not yet tried: running
+`blob_corners` only every few sets while nothing is tracked, or CornerNet v7-small for it.
