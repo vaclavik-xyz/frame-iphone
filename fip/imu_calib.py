@@ -92,7 +92,10 @@ def kabsch(A: np.ndarray, B: np.ndarray) -> np.ndarray:
 def screen_from_device(cam_t, cam_w, imu_t, imu_gyro, tau: float, min_speed_dps: float = 20.0):
     """(screen_from_device fitted, angle to the convention in deg, pairs used): gyro (shifted by
     tau and averaged over each camera interval) against camera rates faster than min_speed."""
-    gx = np.column_stack([np.interp(cam_t - tau, imu_t, imu_gyro[:, k]) for k in range(3)])
+    grid = np.arange(imu_t[0], imu_t[-1], 0.002)
+    n = int(round(np.median(np.diff(cam_t)) / 0.002)) if len(cam_t) > 1 else 1
+    gx = np.column_stack([np.interp(cam_t - tau, grid, _box(np.interp(grid, imu_t, imu_gyro[:, k]), n))
+                          for k in range(3)])
     fast = np.degrees(np.linalg.norm(cam_w, axis=1)) > min_speed_dps
     A, B = cam_w[fast], gx[fast]
     if len(A) < 10:

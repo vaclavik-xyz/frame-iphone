@@ -184,7 +184,7 @@ class Trajectory:
                 Qg[k] = qq / np.linalg.norm(qq)
             cuts = np.flatnonzero(np.diff(ok.astype(int)) != 0) + 1
             for part in np.split(np.arange(len(g)), cuts):
-                if ok[part[0]] and len(part) >= 1000:              # 1 s or more
+                if ok[part[0]] and len(part) * dt >= 1.0:
                     out.append(cls(g[part[0]], dt, Pg[part], _mats_from_quat(Qg[part])))
         return out
 
