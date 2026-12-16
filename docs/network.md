@@ -510,7 +510,7 @@ y1's holes on a white screen are larger than the finger. So for the finger net s
 data helps on dark screens (the visible gain of this work) and costs precision on lit ones;
 `fingers-g2-w8` stays the default until a live test decides.
 
-Models (gitignored, manifests in `models/`): GB10 `~/fip-synth/models` (`screen-{r1,y1}`,
+Models (gitignored; manifests in `models/` for screen-{r1,y1}, corners-{r1,y1} and fingers-y1-w8, none for fingers-r1-w8 and fingers-y2-w8): GB10 `~/fip-synth/models` (`screen-{r1,y1}`,
 `corners-{r1,y1}`, `fingers-{r1,y1,y2}-w8`, `.onnx` + `.pt`); data `~/fip-synth/data`
 (`synth-a0..a5` training, `synth-val`, `synth-b0..b3` the dark/keypad/pill shard,
 `grid-*`); evaluations `~/fip-synth/eval`. Sheets of renders next to real views:
