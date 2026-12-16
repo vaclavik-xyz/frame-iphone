@@ -123,3 +123,22 @@ def test_downscaling_train_warp_looks_like_the_inference_resize():
     raw = cv2.warpAffine(img, M, (CROP_SIZE, CROP_SIZE), flags=cv2.INTER_LINEAR).astype(float)
     assert abs(train.std() / infer.std() - 1.0) < 0.25
     assert raw.std() / infer.std() > 1.5
+
+
+def test_blob_corners_uses_cornernet_on_mask_patches_without_a_quad():
+    """A coarse-mask patch that fit_quad can't turn into a quad gets CornerNet's quad,
+    but only when its centre lies in the patch's box (fip.corner_net.HybridScreenNet)."""
+    import types
+    from fip.corner_net import HybridScreenNet
+
+    hyb = HybridScreenNet.__new__(HybridScreenNet)
+    hyb.min_area = 250.0
+    hyb.coarse = types.SimpleNamespace(threshold=0.5)
+    img = np.zeros((400, 400), np.uint8)
+    p = np.zeros((100, 100), np.float32)
+    p[40:52, 30:60] = 1.0                                   # patch at x 120-240, y 160-208 full size
+    inside = np.array([[130, 165], [230, 165], [230, 205], [130, 205]], float)
+    outside = inside + [200, 150]
+    for quad, n in ((inside, 1), (outside, 0)):
+        hyb.corners = types.SimpleNamespace(predict_in_box=lambda *a, q=quad, **k: (q.copy(), 0.99))
+        assert len(hyb._blob_quads(p, img, 0.25)) == n

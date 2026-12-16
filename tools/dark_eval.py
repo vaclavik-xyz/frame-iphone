@@ -11,6 +11,9 @@ the dark-mode takes need (docs/network.md, "Dark-mode phone in front of a laptop
   the 4 corners, either end on top), and posed sets > 20 px off the label ("wrong");
 - --sheets N: N overlay images (labels green, pose magenta, chosen quads cyan).
 
+REC may be a views directory (tools/views_export.py: JPEG q90 copies, so a little softer
+than the raw images; step times are the machine's, not the Frame's).
+
 usage: python tools/dark_eval.py REC... --seg A.onnx [--corners C.onnx] [--from-frac 0.67]
                                  [--labels-dir DIR] [--sheets 8] [--out DIR] [--json F]
                                  [--set tracker.max_rms=0.004 ...]
@@ -30,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fip.geom import angle_deg  # noqa: E402
 from fip.pose import DEFAULT_SIZE  # noqa: E402
 from fip.sources.recording import RecordingSource  # noqa: E402
+from fip.sources.views import ViewsSource, is_views_dir  # noqa: E402
 from fip.tracker import SIDE, PhoneTracker  # noqa: E402
 
 
@@ -85,7 +89,7 @@ def _sheet(fs, res, tr, lab, path):
 
 def run(rec, a, net, tracker_kw):
     take = os.path.basename(rec.rstrip('/'))
-    src = RecordingSource(rec)
+    src = ViewsSource(rec) if is_views_dir(rec) else RecordingSource(rec)
     n = len(src)
     start = int(n * a.from_frac) if a.from_set is None else a.from_set
     stop = n if a.to_set is None else min(n, a.to_set)
