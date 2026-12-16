@@ -38,12 +38,14 @@ def phone_in_front(z=-0.35, back=False):
 
 # ---- phone
 
-def test_label_rectangle_is_the_tracker_rectangle_inside_the_display():
+def test_label_rectangle_is_the_tracker_rectangle_placed_by_the_island():
     assert np.allclose(ph.LABEL_SIZE, np.array(DEFAULT_SIZE) * 0.9)
     lc = ph.label_corners()
-    # +x edge 1.5 mm inside the display's, all of it on the display's rectangle
-    assert lc[:, 0].max() == pytest.approx(ph.DISPLAY_SIZE[0] / 2 - ph.LABEL_TOP_INSET)
-    assert (np.abs(lc[:, 0]) <= ph.DISPLAY_SIZE[0] / 2).all()
+    # the island's centre 6.2 mm below the +x edge (as measured on real views), the
+    # rectangle about the display (within 1.5 mm at the top, 15 mm short at the bottom)
+    assert lc[:, 0].max() - ph.island_center()[0] == pytest.approx(0.0062)
+    assert abs(lc[:, 0].max() - ph.DISPLAY_SIZE[0] / 2) < 0.0015
+    assert 0.010 < lc[:, 0].min() + ph.DISPLAY_SIZE[0] / 2 < 0.015
     assert (np.abs(lc[:, 1]) <= ph.DISPLAY_SIZE[1] / 2).all()
     # same corner order as fip.pose's model: clockwise from +z, 0-1 long, 1 and 2 at +x
     m = model_corners(ph.LABEL_SIZE) + [ph.LABEL_CENTER_X, 0, 0]

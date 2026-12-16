@@ -72,6 +72,9 @@ def canvas(kind: str, rng: np.random.Generator) -> np.ndarray:
     c = np.zeros((H, W), np.float32)
     if kind == 'white':
         c[:] = rng.uniform(0.85, 1.0)
+        if rng.random() < 0.5:                          # a browser's toolbar / a status bar
+            c[H - int(rng.uniform(0.06, 0.1) * H):] = rng.uniform(0.3, 0.8)
+            c[:int(rng.uniform(0.03, 0.06) * H)] *= rng.uniform(0.5, 1.0)
     elif kind in ('light', 'dark'):
         light = kind == 'light'
         c[:] = rng.uniform(0.9, 1.0) if light else rng.uniform(0.0, 0.06)

@@ -11,12 +11,17 @@ Two rectangles on the front plane:
 - the label rectangle (LABEL_SIZE, LABEL_CENTER_X): what the real training labels mark.
   The real labels are the tracker's fitted rectangle, fip.pose.DEFAULT_SIZE times a scale
   of 0.88-0.92 in every take (docs/detection.md, "Acquiring without the island";
-  bench/labels-dark scale 0.896-0.908), so 0.90 x DEFAULT_SIZE = 145.8 x 70.2 mm. Its +x
-  edge lies about 1-2 mm inside the display's (the island's centre measured 5.8-7.1 mm
-  below the detected top edge against 4.9 mm below the display's, docs/detection.md,
-  "Where to draw"), and the rest of the shortfall is at the -x end. Synthetic labels
-  mark the same rectangle so that they mean what the real ones mean when mixed in
-  training; ``display_corners`` (the physical display) is written as well.
+  bench/labels-dark scale 0.896-0.908), so 0.90 x DEFAULT_SIZE = 145.8 x 70.2 mm, centred
+  across. Along the long side it is placed by the island: its centre measured 5.8-7.1 mm
+  (median of the takes' medians 6.1-6.2) below the detected +x edge (docs/detection.md,
+  "Where to draw"), so the label's +x edge is LABEL_TOP_FROM_ISLAND above the island's
+  centre: with the island 4.9 mm below the display's edge (iOS layout, unverified for this
+  model) that is 1.3 mm beyond the display (the saturated screen's glow), and the label
+  ends about 13 mm short of the display's -x end (a dark toolbar or dock in the flash
+  page, unverified). Synthetic labels mark the same rectangle so that they mean what the
+  real ones mean when mixed in training; ``display_corners`` (the physical display) is
+  written as well. A sheet of renders next to real views (tools/synth_sheet.py) showed the
+  island 3 mm too close to the label's edge with the label inside the display, hence this.
 """
 from __future__ import annotations
 
@@ -43,8 +48,8 @@ LENS_R = 0.0078
 
 LABEL_SCALE = 0.90
 LABEL_SIZE = (DEFAULT_SIZE[0] * LABEL_SCALE, DEFAULT_SIZE[1] * LABEL_SCALE)
-LABEL_TOP_INSET = 0.0015             # m, the label's +x edge inside the display's
-LABEL_CENTER_X = DISPLAY_SIZE[0] / 2 - LABEL_TOP_INSET - LABEL_SIZE[0] / 2
+LABEL_TOP_FROM_ISLAND = 0.0062       # m, the label's +x edge above the island's centre (measured)
+LABEL_CENTER_X = ISLAND_CX + LABEL_TOP_FROM_ISLAND - LABEL_SIZE[0] / 2
 
 
 def rect_corners(size, cx: float = 0.0, z: float = 0.0) -> np.ndarray:

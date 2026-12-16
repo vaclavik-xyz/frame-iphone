@@ -2,17 +2,20 @@
 
 Every pixel's ray comes from the camera's own model (fip.camera.Camera.unproject, the same
 Kannala-Brandt polynomial), so the picture bends exactly as the labels (projected with
-Camera.project) say; no pinhole render warped afterwards. Geometry is a signed distance
-field: the phone (fip.synth.phone.phone_sdf, mirrored here in torch) and the hands' tapered
-capsules joined per hand by a smooth minimum; sphere tracing finds the first hit of 2 x 2
-rays per pixel inside the box the scene projects to.
+Camera.project) say; no pinhole render warped afterwards. Geometry is a
+signed distance field: the phone (fip.synth.phone.phone_sdf, mirrored here in torch) and
+the hands' tapered capsules joined per hand by a smooth minimum. Sphere tracing finds the
+first hit of one ray per pixel inside the box the scene projects to, only over the span
+where the ray is inside a bounding sphere; pixels whose class changes nearby get 2 x 2
+rays (averaged; the mask's class by majority).
 
 Shading imitates the side cameras (monochrome, near-IR, active illumination near the
 cameras): Lambert with a headlight at the camera (1/r^2) plus a room ambient; skin is
 bright and smooth in IR (high albedo, wrapped lighting, a little specular); the display
 emits (a white pixel well above 255 DN: saturated, with a glow); glass reflects the
 headlight; an auto-exposure-like gain and gamma, lens blur, read and shot noise, optional
-motion blur (several sub-frame renders averaged), then the real background behind.
+motion blur (the foreground smeared along the phone's image motion; the labels are at
+mid-exposure), then the real background behind.
 """
 from __future__ import annotations
 
@@ -78,14 +81,26 @@ class _Geo:
         self.tc = _t(T_hp[:3, 3], dev)
         self.body_half = torch.tensor([ph.BODY_SIZE[0] / 2, ph.BODY_SIZE[1] / 2], device=dev)
         self.plat_half = torch.tensor([ph.PLATEAU_LEN / 2, ph.BODY_SIZE[1] / 2 - 0.0012], device=dev)
-        self.a = _t(caps.a, dev)
+        # capsules relative to the phone's centre (float32 sums of squares stay exact enough)
+        self.c0 = self.tc
+        self.a = _t(caps.a, dev) - self.c0
         self.ba = _t(caps.b - caps.a, dev)
         self.bb = (self.ba * self.ba).sum(-1).clamp(min=1e-12)
+        self.aa = (self.a * self.a).sum(-1)
+        self.aba = (self.a * self.ba).sum(-1)
         self.ra = _t(caps.ra, dev)
         self.dr = _t(caps.rb - caps.ra, dev)
         self.mat = _t(caps.mat, dev, torch.long)
         g = np.asarray(caps.group)
         self.groups = [_t(np.nonzero(g == k)[0], dev, torch.long) for k in np.unique(g)]
+        # bounding spheres: the phone, and each capsule
+        cen = [np.asarray(T_hp[:3, 3])]
+        rad = [0.5 * np.hypot(*ph.BODY_SIZE) + 0.004]
+        if len(caps):
+            cen += list(0.5 * (caps.a + caps.b))
+            rad += list(0.5 * np.linalg.norm(caps.b - caps.a, axis=1) + np.maximum(caps.ra, caps.rb) + SMOOTH_K * 3)
+        self.bc = _t(np.array(cen), dev)
+        self.br = _t(np.array(rad), dev)
 
     def local(self, p):
         return (p - self.tc) @ self.R
@@ -101,9 +116,12 @@ class _Geo:
         """(hands distance (N,), per-capsule distances (N, C))."""
         if len(self.ra) == 0:
             return torch.full(p.shape[:1], 1e3, device=self.dev), None
-        pa = p[:, None, :] - self.a[None]
-        h = ((pa * self.ba[None]).sum(-1) / self.bb[None]).clamp(0, 1)
-        d = torch.linalg.norm(pa - self.ba[None] * h[..., None], dim=-1) - (self.ra[None] + self.dr[None] * h)
+        q = p - self.c0
+        pba = q @ self.ba.T - self.aba[None]                       # (p - a) . ba
+        h = (pba / self.bb[None]).clamp(0, 1)
+        pa2 = (q * q).sum(-1, keepdim=True) - 2 * (q @ self.a.T) + self.aa[None]
+        d2 = (pa2 - 2 * h * pba + h * h * self.bb[None]).clamp(min=0)
+        d = torch.sqrt(d2) - (self.ra[None] + self.dr[None] * h)
         out = torch.full(p.shape[:1], 1e3, device=self.dev)
         k = SMOOTH_K
         for idx in self.groups:
@@ -117,25 +135,38 @@ class _Geo:
         return torch.minimum(self.phone(p)[0], self.caps(p)[0])
 
 
+def _bounds(geo: _Geo, o, d):
+    """Per ray, the span (t0, t1) over which it is inside any bounding sphere (t1 < t0:
+    it misses them all)."""
+    oc = o[None] - geo.bc                                      # (S, 3)
+    b = d @ oc.T                                               # (R, S)
+    c = (oc * oc).sum(-1)[None] - geo.br[None] ** 2
+    disc = b * b - c
+    ok = disc > 0
+    sq = torch.sqrt(disc.clamp(min=0))
+    t0 = torch.where(ok, -b - sq, torch.full_like(b, float('inf'))).min(1).values
+    t1 = torch.where(ok, -b + sq, torch.full_like(b, -float('inf'))).max(1).values
+    return t0.clamp(min=T_NEAR), t1.clamp(max=T_FAR)
+
+
 def _trace(geo: _Geo, o, d):
-    """Sphere tracing: t at the hit (inf where none)."""
+    """Sphere tracing within the bounding spheres: t at the hit (inf where none)."""
     n = d.shape[0]
-    t = torch.full((n,), T_NEAR, device=d.device)
+    t0, t1 = _bounds(geo, o, d)
+    t = t0.clone()
     hit = torch.zeros(n, dtype=torch.bool, device=d.device)
-    alive = torch.arange(n, device=d.device)
+    alive = torch.nonzero(t1 > t0)[:, 0]
     for _ in range(MAX_STEPS):
         if alive.numel() == 0:
             break
-        p = o + d[alive] * t[alive, None]
-        dist = geo.sdf(p)
-        eps = 4e-5 + 3e-4 * t[alive] * 1e-1
-        h = dist < eps
+        ta = t[alive]
+        dist = geo.sdf(o + d[alive] * ta[:, None])
+        h = dist < 4e-5 + 3e-5 * ta
         hit[alive[h]] = True
-        t[alive] = t[alive] + torch.where(h, torch.zeros_like(dist), dist * 0.92)
-        keep = (~h) & (t[alive] < T_FAR)
-        alive = alive[keep]
-    t = torch.where(hit, t, torch.full_like(t, float('inf')))
-    return t
+        ta = ta + torch.where(h, torch.zeros_like(dist), dist * 0.92)
+        t[alive] = ta
+        alive = alive[(~h) & (ta < t1[alive])]
+    return torch.where(hit, t, torch.full_like(t, float('inf')))
 
 
 def _normals(geo: _Geo, p):
@@ -269,19 +300,27 @@ def roi(cam: Camera, T_hp: np.ndarray, caps, pad: int = 6) -> tuple[int, int, in
     pts = [np.vstack([body, body - [0, 0, ph.THICK + ph.PLATEAU_H]]) @ T_hp[:3, :3].T + T_hp[:3, 3]]
     rads = [np.full(8, 0.004)]
     if len(caps):
-        t = np.linspace(0, 1, 6)
+        t = np.linspace(0, 1, 16)
         pts.append((caps.a[:, None] * (1 - t)[:, None] + caps.b[:, None] * t[:, None]).reshape(-1, 3))
         rads.append((caps.ra[:, None] * (1 - t) + caps.rb[:, None] * t).ravel())
     P, Rr = np.vstack(pts), np.concatenate(rads)
     pc = (P - cam.origin) @ cam.R
     dist = np.linalg.norm(pc, axis=1)
-    ang = np.degrees(np.arccos(np.clip(pc[:, 2] / np.maximum(dist, 1e-9), -1, 1)))
-    if (ang > 82).any():
-        if (ang <= 100).any():
-            return 0, 0, cam.width, cam.height
+    if (dist <= Rr * 1.05).any():                     # the camera inside a capsule
+        return 0, 0, cam.width, cam.height
+    th = np.arccos(np.clip(pc[:, 2] / dist, -1, 1))
+    al = np.arcsin(np.clip(Rr / dist, 0, 1))          # each sample sphere's angular radius
+    keep = th - al < np.radians(100)                  # beyond: behind the image circle
+    if not keep.any():
         return None
-    uv = cam.project_cam(pc)
-    rpx = Rr / np.maximum(dist, 1e-3) * cam.fx * 1.3 + pad
+    pc, th, al = pc[keep], th[keep], al[keep]
+    # directions beyond the image circle projected as if at 97 degrees (outside the image
+    # anyway; the box is clipped to it)
+    thc = np.minimum(th, np.radians(97))
+    xy = pc[:, :2] / np.maximum(np.linalg.norm(pc[:, :2], axis=1, keepdims=True), 1e-12)
+    dirs = np.concatenate([xy * np.sin(thc)[:, None], np.cos(thc)[:, None]], 1)
+    uv = cam.project_cam(dirs)
+    rpx = al * cam.fx * 1.4 + pad
     x0 = int(np.floor(max(0, (uv[:, 0] - rpx).min())))
     y0 = int(np.floor(max(0, (uv[:, 1] - rpx).min())))
     x1 = int(np.ceil(min(cam.width, (uv[:, 0] + rpx).max() + 1)))
@@ -289,6 +328,21 @@ def roi(cam: Camera, T_hp: np.ndarray, caps, pad: int = 6) -> tuple[int, int, in
     if x1 <= x0 or y1 <= y0:
         return None
     return x0, y0, x1, y1
+
+
+def _line_kernel(direction, length: float) -> np.ndarray:
+    """A normalised line kernel of length px along direction (unit, image x/y)."""
+    n = int(np.ceil(length)) | 1
+    k = np.zeros((n + 2, n + 2), np.float32)
+    c = (n + 1) / 2
+    for t in np.linspace(-length / 2, length / 2, 4 * n + 1):
+        x, y = c + t * direction[0], c + t * direction[1]
+        x0, y0 = int(np.floor(x)), int(np.floor(y))
+        fx, fy = x - x0, y - y0
+        for dx, dy, w in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+            if 0 <= x0 + dx < n + 2 and 0 <= y0 + dy < n + 2:
+                k[y0 + dy, x0 + dx] += w
+    return k / k.sum()
 
 
 def _moved(T: np.ndarray, vel, omega, dt) -> np.ndarray:
@@ -312,24 +366,11 @@ class Renderer:
         self.chunk = chunk
         self._rays = {}
 
-    def rays(self, name: str, box) -> tuple[torch.Tensor, torch.Tensor]:
-        """Head-frame ray directions (N, 3) of the ss x ss sub-pixel samples in box, sample
-        order: pixel-major (row, col, sub)."""
+    def _dirs(self, name: str, uv: torch.Tensor) -> torch.Tensor:
         cam = self.cams[name]
-        x0, y0, x1, y1 = box
-        s = self.ss
-        off = (torch.arange(s, device=self.dev, dtype=torch.float32) + 0.5) / s - 0.5
-        ys = torch.arange(y0, y1, device=self.dev, dtype=torch.float32)
-        xs = torch.arange(x0, x1, device=self.dev, dtype=torch.float32)
-        Y = (ys[:, None, None, None] + off[None, None, :, None]).expand(len(ys), len(xs), s, s)
-        X = (xs[None, :, None, None] + off[None, None, None, :]).expand(len(ys), len(xs), s, s)
-        uv = torch.stack([X.reshape(-1), Y.reshape(-1)], 1)
-        d = unproject_t(cam, uv) @ _t(cam.R, self.dev).T
-        return d, _t(cam.origin, self.dev)
+        return unproject_t(cam, uv) @ _t(cam.R, self.dev).T
 
-    def _render_once(self, scene, name, T_hp, caps, box, seeds, canvas_t):
-        geo = _Geo(scene, T_hp, caps, self.dev)
-        d, o = self.rays(name, box)
+    def _trace_shade(self, geo, scene, o, d, canvas_t, seeds):
         n = d.shape[0]
         dn = torch.zeros(n, device=self.dev)
         em = torch.zeros(n, device=self.dev)
@@ -347,6 +388,44 @@ class Renderer:
                 hit[idx] = True
         return dn, em, cls, hit
 
+    def _render_once(self, scene, name, T_hp, caps, box, seeds, canvas_t):
+        """Per pixel of box: (DN, emissive DN, class, coverage). One ray through each pixel
+        centre; ss x ss rays (averaged, the class by majority) where the class changes
+        within a pixel's 3 x 3 neighbourhood."""
+        geo = _Geo(scene, T_hp, caps, self.dev)
+        o = _t(self.cams[name].origin, self.dev)
+        x0, y0, x1, y1 = box
+        hh, ww = y1 - y0, x1 - x0
+        ys = torch.arange(y0, y1, device=self.dev, dtype=torch.float32)
+        xs = torch.arange(x0, x1, device=self.dev, dtype=torch.float32)
+        Y, X = torch.meshgrid(ys, xs, indexing='ij')
+        uv = torch.stack([X.reshape(-1), Y.reshape(-1)], 1)
+        dn, em, cls, hit = self._trace_shade(geo, scene, o, self._dirs(name, uv), canvas_t, seeds)
+        dn, em, cls, a = dn.view(hh, ww), em.view(hh, ww), cls.view(hh, ww), hit.float().view(hh, ww)
+        s = self.ss
+        if s > 1:
+            c = cls.float()[None, None]
+            mx = torch.nn.functional.max_pool2d(c, 3, 1, 1)
+            mn = -torch.nn.functional.max_pool2d(-c, 3, 1, 1)
+            edge = (mx != mn)[0, 0]
+            idx = edge.reshape(-1).nonzero()[:, 0]
+            if idx.numel():
+                off = (torch.arange(s, device=self.dev, dtype=torch.float32) + 0.5) / s - 0.5
+                oy, ox = torch.meshgrid(off, off, indexing='ij')
+                sub = uv[idx][:, None, :] + torch.stack([ox.reshape(-1), oy.reshape(-1)], 1)[None]
+                d2, e2, c2, h2 = self._trace_shade(geo, scene, o, self._dirs(name, sub.reshape(-1, 2)), canvas_t, seeds)
+                k = s * s
+                flat = lambda t: t.reshape(-1)  # noqa: E731
+                dnf, emf, af, clsf = flat(dn), flat(em), flat(a), flat(cls)
+                dnf[idx] = d2.view(-1, k).mean(1)
+                emf[idx] = e2.view(-1, k).mean(1)
+                af[idx] = h2.float().view(-1, k).mean(1)
+                oh = torch.nn.functional.one_hot(c2.view(-1, k).long(), 9).sum(1).float()
+                oh[:, 1:] += 0.1
+                clsf[idx] = oh.argmax(-1).to(torch.uint8)
+                dn, em, a, cls = dnf.view(hh, ww), emf.view(hh, ww), af.view(hh, ww), clsf.view(hh, ww)
+        return dn, em, cls, a
+
     def render(self, scene: Scene, name: str, background: np.ndarray, rng: np.random.Generator):
         """(image uint8 (H, W), class mask uint8 (H, W)) of the scene in camera name over a
         real background image of the same camera."""
@@ -361,39 +440,24 @@ class Renderer:
         emis = np.zeros((Hh, Ww), np.float32)
         if box is not None:
             x0, y0, x1, y1 = box
-            hh, ww, s = y1 - y0, x1 - x0, self.ss
             canvas_t = _t(scene.canvas, self.dev)
             seeds = rng.integers(0, 2 ** 31, 2)
-            # motion blur: sub-frames spread so the phone's centre moves about motion_px
-            K = 1
-            dts = [0.0]
+            dn, em, cls, a = self._render_once(scene, name, scene.head_from_phone, scene.caps, box, seeds, canvas_t)
+            mask[y0:y1, x0:x1] = cls.cpu().numpy()
+            fg[y0:y1, x0:x1] = dn.cpu().numpy()
+            emis[y0:y1, x0:x1] = em.cpu().numpy()
+            alpha[y0:y1, x0:x1] = a.cpu().numpy()
+            # motion blur: the foreground smeared along the phone centre's image motion, over
+            # motion_px (the scene moves rigidly; the labels are at mid-exposure)
             if lk.motion_px > 0.8 and (np.any(scene.vel) or np.any(scene.omega)):
                 M1 = _moved(scene.head_from_phone, scene.vel, scene.omega, 1e-3)
                 c0, _ = cam.project(scene.head_from_phone[:3, 3][None])
                 c1, _ = cam.project((M1 @ scene.head_from_phone)[:3, 3][None])
-                pxms = float(np.linalg.norm(c1 - c0)) + 1e-6
-                span = min(lk.motion_px / pxms, 30.0)           # ms
-                K = int(np.clip(np.ceil(lk.motion_px / 1.5), 2, 7)) | 1
-                dts = list(np.linspace(-span / 2, span / 2, K) * 1e-3)
-            acc_dn = acc_em = acc_a = None
-            for k, dt in enumerate(dts):
-                M = _moved(scene.head_from_phone, scene.vel, scene.omega, dt) if dt else np.eye(4)
-                caps = scene.caps.transformed(M) if len(scene.caps) else scene.caps
-                dn, em, cls, hit = self._render_once(scene, name, M @ scene.head_from_phone, caps, box, seeds, canvas_t)
-                dn = dn.view(hh, ww, s * s)
-                em = em.view(hh, ww, s * s)
-                a = hit.float().view(hh, ww, s * s)
-                if acc_dn is None:
-                    acc_dn, acc_em, acc_a = dn.mean(-1), em.mean(-1), a.mean(-1)
-                else:
-                    acc_dn, acc_em, acc_a = acc_dn + dn.mean(-1), acc_em + em.mean(-1), acc_a + a.mean(-1)
-                if k == len(dts) // 2:
-                    oh = torch.nn.functional.one_hot(cls.view(hh, ww, s * s).long(), 9).sum(2).float()
-                    oh[..., 1:] += 0.1
-                    mask[y0:y1, x0:x1] = oh.argmax(-1).to(torch.uint8).cpu().numpy()
-            fg[y0:y1, x0:x1] = (acc_dn / len(dts)).cpu().numpy()
-            emis[y0:y1, x0:x1] = (acc_em / len(dts)).cpu().numpy()
-            alpha[y0:y1, x0:x1] = (acc_a / len(dts)).cpu().numpy()
+                v = (c1 - c0)[0]
+                if np.linalg.norm(v) > 1e-9:
+                    k = _line_kernel(v / np.linalg.norm(v), lk.motion_px)
+                    for arr in (fg, emis, alpha):
+                        arr[:] = cv2.filter2D(arr, -1, k, borderType=cv2.BORDER_CONSTANT)
         # vignetting of the foreground (the background has its own)
         if box is not None:
             vig = self._vignette(name)
