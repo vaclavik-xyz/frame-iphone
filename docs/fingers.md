@@ -122,6 +122,28 @@ tighter one on lit screens.
 - A hand lying flat over most of a dark screen can get no hole at all (g1, still-desk).
 - The Dynamic Island can read as not screen (f1 on the in-hand take).
 
+**What `max_hole` drops** (g2-w8, union, `max_hole=1.0` so nothing is dropped, Frame
+replay of the three held-out dark-period takes; the sheets were looked at):
+
+| take | posed sets | hole > 0 | 0-35% | 35-50% | 50-67% | > 67% |
+|---|---|---|---|---|---|---|
+| twohands-light | 900 | 826 | 776 | 23 | 6 | 21 |
+| dark-content | 901 | 559 | 556 | 3 | 0 | 0 |
+| still-desk-type | 902 | 709 | 709 | 0 | 0 | 0 |
+
+- **> 67% (twohands 26-47):** not a pose off the phone. The pose is on the phone, but it
+  shows a dark page with one big white pill, and the net reads the dark content as finger.
+  Dropping these is right.
+- **35-67% (twohands 48-75):** a real thumb, plus false holes in the dark gaps between the
+  bright round buttons of a keypad-like page. Neither drawing them nor dropping them is
+  right.
+- **35-36% (dark-content 655, 656, 658):** a real thumb across a dark screen and nothing
+  else. The guard drops it while its neighbours 654 and 657 (33-35%) are drawn, so the
+  cut-out blinks off for single sets.
+
+What fixes this is training, not the threshold: hard negatives of dark gaps between bright
+UI shapes. Live, `--finger max_hole=0.5` trades the blink for the keypad's false holes.
+
 ## Cost and lag
 
 Frame, cool (37-53 C), per posed set: the grid net's cut-out 7.6-7.9 ms median, 9-9.4 ms
