@@ -1,7 +1,7 @@
 {
   "model": "fingers-g1-w8.onnx",
   "version": "fingers-g1-w8",
-  "note": "Finger net on the screen grid (fip.fingers.GridNet, 1 x 96 x 224 in, per-cell finger logit out; FingerNet width 8, 126k parameters), trained on NVIDIA GB10 with tools/finger_train.py (80 epochs x 300 steps, batch 64, lr 3e-3; val takes 0118-base-flash-landscape and 05-use-thumb held out of training) on tools/finger_data.py output whose pseudo-labels came from screen-f2 (modal segmentation, on each camera window). Held out of all of it (tools/finger_data.py --until/--exclude): 20261213-161537-inhand-desk sets >= 300, 20261213-212306-flash sets >= 1100, the three 2026-12-15 dark takes sets >= 600, 20261213-212441-real-content, the free-apps and no-phone takes. Evaluation: docs/fingers.md.",
+  "note": "Finger net on the screen grid (fip.fingers.GridNet, 1 x 96 x 224 in, per-cell finger logit out; FingerNet width 8, 126k parameters), trained on NVIDIA GB10 with tools/finger_train.py (80 epochs x 300 steps, batch 64, lr 3e-3; val takes 0118-base-flash-landscape and 05-use-thumb held out of training) on tools/finger_data.py output whose pseudo-labels came from screen-f2 (modal segmentation, on each camera window). Held out of all of it (tools/finger_data.py --until/--exclude): 20261213-161537-inhand-desk sets >= 300, 20261213-212306-flash sets >= 1100, the three 2026-12-15 dark takes sets >= 600, 20261213-212441-real-content, the free-apps and no-phone takes. Evaluation: docs/fingers.md. trained_on lists every take in the training data, the two val takes included: they were left out of the net's training samples but are in its data export, and screen-f2, which made the pseudo-labels, trained on them.",
   "trained_on": [
     {
       "take": "20261212-172651-01-light-auto-near"
