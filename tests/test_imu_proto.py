@@ -55,6 +55,8 @@ def test_name_cut_on_a_character_boundary():
     b = P.encode_name('\u20ac' * 13)
     assert b[:30].decode('utf-8') == '\u20ac' * 10 and b[30:] == b'\0\0'
     assert P.encode_name('a' * 40) == b'a' * 32
+    assert P.encode_name('\u010d' * 17) == ('\u010d' * 16).encode()      # ends exactly at byte 32: kept
+    assert P.encode_name('a' + '\U0001F680' * 8) == ('a' + '\U0001F680' * 7).encode() + b'\0' * 3
 
 
 def test_samples_count_limits():

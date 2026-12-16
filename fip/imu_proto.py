@@ -104,11 +104,10 @@ def encode_name(name: str) -> bytes:
     """UTF-8, cut to 32 bytes on a character boundary, zero-padded."""
     b = name.encode('utf-8')
     if len(b) > NAME_BYTES:
-        b = b[:NAME_BYTES]
-        while b and (b[-1] & 0xC0) == 0x80:      # a continuation byte: back to the lead byte
-            b = b[:-1]
-        if b and b[-1] >= 0xC0:                  # drop the incomplete character's lead byte
-            b = b[:-1]
+        cut = NAME_BYTES
+        while cut > 0 and (b[cut] & 0xC0) == 0x80:   # the first dropped byte continues a character:
+            cut -= 1                                 # cut before that character's lead byte
+        b = b[:cut]
     return b.ljust(NAME_BYTES, b'\0')
 
 

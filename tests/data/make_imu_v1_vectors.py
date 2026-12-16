@@ -47,6 +47,8 @@ valid = [
     ('hello_synthetic_non_ascii', P.Hello(3, 200.0, 'Telefon \u010d. 1 \U0001F680', P.FLAG_SYNTHETIC)),
     # 13 three-byte characters (39 bytes): cut to 30 bytes, not into the 11th character
     ('hello_name_truncated', P.Hello(4, 100.0, '\u20ac' * 13)),
+    # 17 two-byte characters (34 bytes): the 16th ends exactly at byte 32 and is kept
+    ('hello_name_two_byte_ends_at_32', P.Hello(5, 100.0, '\u010d' * 17)),
 ]
 out = {'version': 1, 'note': 'golden packets of docs/imu.md wire protocol v1; hex is the exact UDP payload',
        'valid': [], 'invalid': []}
