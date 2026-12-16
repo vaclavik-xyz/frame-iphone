@@ -15,6 +15,11 @@ that hand's palm for up to ``--hand-hold`` seconds. While nothing is tracked, th
 also searches near the hands at full size. A status line
 goes to stderr every 5 s. ``--log FILE`` writes one CSV line per tracker result.
 
+``--finger-cutout MODEL`` (off by default; the flat overlay only, not --model3d): a worker
+thread (fip.fingers.FingerCutout) finds where fingers cover the screen in the tracked sets
+and the overlay's picture is made transparent there, so the passthrough shows the real
+finger (docs/fingers.md).
+
 usage (on the Frame, project venv): python -m fip.live [--lead 0.03] [--hold 0.4] [--log FILE]
                                                     [--no-mirror] [--test-pattern]
 """
@@ -34,6 +39,7 @@ from .bezel import PhoneBezel
 from .display import anchored_offset, overlay_matrix, overlay_width
 from .identity import ISLAND_FROM_TOP_MM
 from .filter import FILTERS, make_filter
+from .fingers import MaskParams, apply_alpha, picture_alpha, up_plus_y
 from .hands import HandFollow, HandsReader
 from .source import PoseHistory
 from .sources.ftcamd import FtCamdSource
@@ -166,6 +172,10 @@ class Live:
         self.posef = open(a.pose_log, 'a', buffering=1) if a.pose_log else None
         self.renderf = open(a.render_log, 'a', buffering=1) if a.render_log else None
         self.dumped_ns, self.dumped = 0, []
+        self.cutout = None                         # fip.fingers.FingerCutout, made with the tracker
+        if getattr(a, 'finger_cutout', None) and self.sbs is not None:
+            print('--finger-cutout works on the flat overlay only; ignored with --model3d', file=sys.stderr)
+            a.finger_cutout = None
         threading.Thread(target=self._heads, daemon=True).start()
         threading.Thread(target=self._track, daemon=True).start()
 
@@ -204,6 +214,14 @@ class Live:
                     from .screen_net import ScreenNet
                     net = ScreenNet(self.a.net)
             tracker = PhoneTracker(src.cameras(), net=net, lit=not self.a.no_lit)
+            if getattr(self.a, 'finger_cutout', None):
+                from .fingers import FingerCutout
+                if self.cutout is not None:
+                    self.cutout.close()
+                params = MaskParams(**dict(_filter_kv(kv) for kv in getattr(self.a, 'finger', None) or []))
+                self.cutout = FingerCutout(self.a.finger_cutout, tracker.cams, params, self.a.finger_fuse,
+                                           lens=tracker.masks, kind=self.a.finger_kind)
+                self.cutout.start()
             for fs in src.sets():
                 if self.stop:
                     return
@@ -231,6 +249,11 @@ class Live:
                         self.follow.sighting(r.t_ns, r.world[:3, 3], [(i, w) for i, _, w in palms])
                     elif palms:
                         self.follow.hands(r.t_ns, [(i, w) for i, _, w in palms])
+                if self.cutout is not None:
+                    if r.pose is None:
+                        self.cutout.submit(fs, None, tracker.size)
+                    elif tracker.posed % max(1, self.a.finger_every) == 0:
+                        self.cutout.submit(fs, r.pose, tracker.size, r.world)
                 if self.posef:
                     self.posef.write(pose_log_line(r.t_ns, now_ns(), r.world, r.kind, ms) + '\n')
                 if self.a.dump_lost and r.world is None:
@@ -318,14 +341,16 @@ class Live:
         last_status = time.monotonic()
         last_frame = -1
         landscape = False
+        pic = None                                # the picture last shown (flat overlay), for --finger-cutout
+        cut_seen, cut_on = 0, False
+        M_last = None
         if self.a.test_pattern or self.mirror is None:
             pat = test_pattern()
             if self.sbs is not None:
                 self.sbs.update_screen(pat)
             else:
-                if self.bezel is not None:
-                    pat, self.width_m = self.bezel.apply(pat)
-                self.tex.show(pat)
+                pic = pat
+                self._show(pat, False, None)
         while True:
             t = now_ns()
             dt = (t - last_tick_ns) / 1e9
@@ -339,14 +364,19 @@ class Live:
                         if self.sbs is not None:
                             self.sbs.update_screen(m.image)
                         else:
-                            frame = m.image
-                            if self.bezel is not None:
-                                frame, self.width_m = self.bezel.apply(frame)
-                            else:
-                                self.width_m = None
-                            self.tex.show(frame)
+                            pic = m.image
+                            cut_on = self._show(pic, landscape, M_last)
                     except RuntimeError as e:
                         print('mirror frame not shown: %s' % e, file=sys.stderr)
+            if self.cutout is not None and pic is not None:
+                # a new cut-out, or the shown one went stale: the same picture again
+                v = self.cutout.version
+                if v != cut_seen or (cut_on and self._cut(t) is None):
+                    cut_seen = v
+                    try:
+                        cut_on = self._show(pic, landscape, M_last)
+                    except RuntimeError as e:
+                        print('cut-out not shown: %s' % e, file=sys.stderr)
             with self.lock:
                 M = self.filter.predict(t / 1e9 + self.a.lead)
                 fresh = t - self.seen_ns < self.a.hold * 1e9
@@ -357,6 +387,7 @@ class Live:
                         M = M.copy()
                         M[:3, 3] = p
                         fresh = True
+            M_last = M if M is not None else M_last
             show = M is not None and fresh and (self.mirror is None or self.a.test_pattern or last_frame >= 0)
             alpha = step_alpha(alpha, show, dt)
             visible = alpha > 0.0 and M is not None
@@ -388,9 +419,13 @@ class Live:
                 with self.lock:
                     st = self.stats
                     ms = np.array(st['step_ms']) if st['step_ms'] else np.zeros(1)
-                    print('sets %d  posed %d  kinds %s  step ms median %.1f p90 %.1f  mirror frames %s  shown %s'
+                    cut = self.cutout.latest() if self.cutout is not None else None
+                    print('sets %d  posed %d  kinds %s  step ms median %.1f p90 %.1f  mirror frames %s  shown %s%s'
                           % (st['sets'], st['posed'], st['kinds'], np.median(ms), np.percentile(ms, 90),
-                             None if self.mirror is None else self.mirror.n, shown), file=sys.stderr, flush=True)
+                             None if self.mirror is None else self.mirror.n, shown,
+                             '' if cut is None else '  cut-outs %d (last %.1f ms, hole %.1f%%)'
+                             % (self.cutout.version, cut.ms, 100 * (1 - cut.alpha.mean()))),
+                          file=sys.stderr, flush=True)
                     st.update(sets=0, posed=0, step_ms=[], kinds={})
             ev = openvr.VREvent_t()
             while self.sys.pollNextEvent(ev):
@@ -400,8 +435,35 @@ class Live:
             if rem > 0.0005:
                 time.sleep(rem)
 
+    def _cut(self, t_ns: int):
+        """The newest finger cut-out if it is recent enough to draw (--finger-stale)."""
+        cut = self.cutout.latest() if self.cutout is not None else None
+        if cut is None or t_ns - cut.t_ns > self.a.finger_stale * 1e9 or cut.alpha.min() > 0.99:
+            return None
+        return cut
+
+    def _show(self, pic: np.ndarray, landscape: bool, M) -> bool:
+        """The picture (RGBA) to the flat overlay: the bezel around it, and with --finger-cutout
+        transparent where the newest cut-out has a finger. True when a cut-out was applied."""
+        h, w = pic.shape[:2]
+        frame, at = pic, (0, 0)
+        if self.bezel is not None:
+            frame, self.width_m = self.bezel.apply(pic)
+            at = self.bezel.inner_origin(h, w)
+        else:
+            self.width_m = None
+        cut = self._cut(now_ns()) if M is not None else None
+        if cut is not None:
+            a = picture_alpha(cut.alpha_for(M), cut.rect_m, (h, w), landscape, up_plus_y(M),
+                              offset_x_m=self.offset_x + self.a.nudge / 1000)
+            frame = apply_alpha(frame, a, at)
+        self.tex.show(frame)
+        return cut is not None
+
     def close(self):
         self.stop = True
+        if self.cutout is not None:
+            self.cutout.close()
         try:
             self.ov.hideOverlay(self.handle)
             self.ov.destroyOverlay(self.handle)
@@ -453,6 +515,19 @@ def _arg_parser() -> argparse.ArgumentParser:
                     help='with --corners: HybridScreenNet option, e.g. --hybrid blob_corners=true '
                          '--hybrid corners_when_unlit=true (dark mode, docs/network.md)')
     ap.add_argument('--no-lit', action='store_true', help='with --net: the network alone, without the lit-quad detector')
+    ap.add_argument('--finger-cutout', metavar='MODEL',
+                    help='make the overlay transparent where fingers cover the screen, from this network '
+                         '(e.g. models/fingers-g2-w8.onnx; docs/fingers.md). Off by default')
+    ap.add_argument('--finger', action='append', metavar='K=V',
+                    help='with --finger-cutout: fip.fingers.MaskParams field, e.g. --finger thresh=0.4')
+    ap.add_argument('--finger-kind', choices=('window', 'grid'), default='grid',
+                    help="with --finger-cutout: MODEL is the finger net on the screen grid (models/fingers-g2-w8.onnx) "
+                         "or a modal segmentation network on the camera's window (screen-f2)")
+    ap.add_argument('--finger-fuse', choices=('mean', 'min', 'max'), default='min',
+                    help="with --finger-cutout: how the two cameras' masks combine (min: a finger either sees)")
+    ap.add_argument('--finger-every', type=int, default=1, help='with --finger-cutout: every n-th posed set')
+    ap.add_argument('--finger-stale', type=float, default=0.3,
+                    help='with --finger-cutout: a cut-out older than this (s) is not drawn')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")
     return ap

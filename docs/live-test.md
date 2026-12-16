@@ -16,7 +16,10 @@ docs/recording.md).
 2. **The mirror** (`frame/airplay.sh` then `frame/live.sh --log FILE`): on the iPhone,
    Control Centre → Screen Mirroring → "Steam Frame iPhone". Same moves; then a video in
    landscape.
-3. **Timing** (`--log FILE`): phone lying still on the desk, screen lit; head turns left
+3. **Fingers** (optional, docs/fingers.md "Live test"): the mirror with
+   `--finger-cutout models/fingers-g2-w8.onnx`; does the real thumb show through the
+   picture, on a white and on a dark-mode screen?
+4. **Timing** (`--log FILE`): phone lying still on the desk, screen lit; head turns left
    and right for 20 s. A still phone drawn wandering with the head means the frames'
    capture time and the head pose are out of step (camera delay, or ft-camd frames older
    than their stamps).
