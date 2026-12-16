@@ -83,6 +83,10 @@ frame received by `t_ns + latency_ns` (iOS sends a new frame when the picture ch
 that is what the screen showed: **unverified** for this phone); `mirror_nearest` the
 closest.
 
+`tools/mini_take.py` cuts chosen sets (and cameras) of a take into a small take of their
+own, with the head poses and mirror frames near them, for moving a sample off the headset
+(`--tar` streams it without leaving anything there).
+
 **Size and cost** (2026-12-16, on the Frame, `fip/mirror_rec.py` against a
 `videotestsrc ! gdppay ! tcpserversink` test stream on another port, not a phone):
 
