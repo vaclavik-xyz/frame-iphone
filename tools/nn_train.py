@@ -162,11 +162,15 @@ def darken(img, m, rng):
     return out.clip(0, 255).astype(np.uint8)
 
 
-def occlude_fingers(img, corners, rng):
+def occlude_fingers(img, corners, rng, occ_out=None, shade=False):
     """Paint 1-2 finger/thumb-like shapes crossing from outside the screen onto it.
 
     The target mask stays the full screen quad, so the network learns to complete edges
-    and corners partially covered while typing or scrolling.
+    and corners partially covered while typing or scrolling (the tracker's networks). With
+    occ_out (float32, the image's size) the fingers' coverage is max-ed into it, for a
+    target without them (--modal: the finger cut-out network, docs/fingers.md). shade:
+    darker towards the finger's sides, as a lit cylinder (real thumbs in the side cameras
+    look like that); draws from rng only when set.
     """
     q = np.asarray(corners, dtype=np.float32)
     center = q.mean(axis=0)
@@ -196,30 +200,66 @@ def occlude_fingers(img, corners, rng):
         tone = float(rng.uniform(70.0, 235.0))
         noise = rng.normal(0.0, float(rng.uniform(2.0, 8.0)), img.shape).astype(np.float32)
         finger = np.clip(tone + noise, 0.0, 255.0)
+        if shade:
+            d = cv2.distanceTransform((mask > 0.5).astype(np.uint8), cv2.DIST_L2, 3) / float(radius)
+            edge = float(rng.uniform(0.35, 0.8))           # brightness at the sides
+            finger = finger * (edge + (1.0 - edge) * np.sqrt(np.clip(d, 0.0, 1.0)))
         out = out * (1.0 - mask) + finger * mask
+        if occ_out is not None:
+            np.maximum(occ_out, mask, out=occ_out)
     return out.clip(0, 255).astype(np.uint8)
 
 
-def sample(it, rng, train=True, finger_occl: float = 0.35, dark: float = 0.0):
+def finger_like(img: np.ndarray, lo: float = 75.0, hi: float = 235.0, max_std: float = 18.0) -> np.ndarray:
+    """Pixels that could be a real finger in a side camera: smooth (local standard deviation
+    under max_std over about 7 px) and mid-grey (local mean in lo..hi). A lit screen is
+    saturated, a dark-mode one black with sharp text: neither is both, so on takes whose
+    labels are the whole screen under real fingers, only these pixels are left out of the
+    modal loss (a first try ignoring the whole inside taught the network that dark-mode
+    content is not screen, docs/fingers.md)."""
+    f = img.astype(np.float32)
+    m = cv2.blur(f, (7, 7))
+    sd = np.sqrt(np.maximum(cv2.blur(f * f, (7, 7)) - m * m, 0.0))
+    out = ((m >= lo) & (m <= hi) & (sd < max_std)).astype(np.uint8)
+    return cv2.dilate(out, np.ones((5, 5), np.uint8)) > 0
+
+
+def sample(it, rng, train=True, finger_occl: float = 0.35, dark: float = 0.0, modal: bool = False,
+           inside_known: bool = True):
+    """(input, target, weight), each 1 x size x size float32. modal: the synthetic
+    fingers and thumbs are not screen in the target (the finger cut-out network);
+    inside_known=False (a take whose real fingers may cover the screen, labelled as screen
+    there): the loss ignores the screen's finger-like pixels (finger_like, judged on the
+    recorded image) except where synthetic fingers are."""
     img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
+    unsure = finger_like(img) if modal and not inside_known else None
     m = mask_of(img.shape, it['corners'])
+    occ = np.zeros(img.shape, np.float32) if modal else None
     synth = train and dark > 0 and rng.random() < dark
     if synth:
         # the dark-mode scene (tools/dark_synth.py): dark UI on the phone, a dark-text
         # laptop screen behind it, two thumbs; on views without a phone, hard negatives
-        img = augment_dark(img, it['corners'], rng)
+        img = augment_dark(img, it['corners'], rng, occ_out=occ)
     elif train and it['corners'] is not None and rng.random() < 0.33:
         img = darken(img, m, rng)
     if train and it['corners'] is not None and finger_occl > 0 and rng.random() < finger_occl:
-        img = occlude_fingers(img, it['corners'], rng)
+        img = occlude_fingers(img, it['corners'], rng, occ_out=occ, shade=modal)
+    w = np.full(img.shape, 255, np.uint8)
+    if modal:
+        seen = occ > 0.5
+        if unsure is not None:
+            w[(m > 127) & unsure & ~seen] = 0
+        m = (m.astype(np.float32) * (1.0 - occ)).astype(np.uint8)
     s = rng.uniform(0.22, 1.0) if train else 0.5
     img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     m = cv2.resize(m, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
+    w = cv2.resize(w, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
     H, W = img.shape
     if H < CROP or W < CROP:
         py, px = max(0, CROP - H), max(0, CROP - W)
         img = cv2.copyMakeBorder(img, 0, py, 0, px, cv2.BORDER_CONSTANT, value=0)
         m = cv2.copyMakeBorder(m, 0, py, 0, px, cv2.BORDER_CONSTANT, value=0)
+        w = cv2.copyMakeBorder(w, 0, py, 0, px, cv2.BORDER_CONSTANT, value=255)
         H, W = img.shape
     if it['corners'] is not None and rng.random() < 0.7:
         c = np.array(it['corners']).mean(axis=0) * s + rng.uniform(-0.35, 0.35, 2) * CROP
@@ -227,14 +267,16 @@ def sample(it, rng, train=True, finger_occl: float = 0.35, dark: float = 0.0):
         y0 = int(np.clip(c[1] - CROP / 2, 0, H - CROP))
     else:
         x0, y0 = int(rng.integers(0, W - CROP + 1)), int(rng.integers(0, H - CROP + 1))
-    img, m = img[y0:y0 + CROP, x0:x0 + CROP], m[y0:y0 + CROP, x0:x0 + CROP]
+    img, m, w = img[y0:y0 + CROP, x0:x0 + CROP], m[y0:y0 + CROP, x0:x0 + CROP], w[y0:y0 + CROP, x0:x0 + CROP]
     if train:
         if rng.random() < 0.5:
-            img, m = img[:, ::-1], m[:, ::-1]
+            img, m, w = img[:, ::-1], m[:, ::-1], w[:, ::-1]
         ang = float(rng.uniform(0.0, 360.0))
         M_rot = cv2.getRotationMatrix2D((CROP * 0.5, CROP * 0.5), ang, 1.0)
         img = cv2.warpAffine(img, M_rot, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         m = cv2.warpAffine(m, M_rot, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        w = cv2.warpAffine(np.ascontiguousarray(w), M_rot, (CROP, CROP), flags=cv2.INTER_NEAREST,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=255)
         x = img.astype(np.float32) / 255.0
         x = np.clip(x * rng.uniform(0.6, 1.4) + rng.uniform(-0.1, 0.1), 0, 1) ** rng.uniform(0.7, 1.4)
         if rng.random() < 0.3:
@@ -243,13 +285,16 @@ def sample(it, rng, train=True, finger_occl: float = 0.35, dark: float = 0.0):
     else:
         x = img.astype(np.float32) / 255.0
     t = cv2.resize(np.ascontiguousarray(m), (CROP // 2, CROP // 2), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-    return np.ascontiguousarray(x, np.float32)[None] - 0.5, t[None]
+    wt = cv2.resize(np.ascontiguousarray(w), (CROP // 2, CROP // 2), interpolation=cv2.INTER_NEAREST).astype(np.float32) / 255.0
+    return np.ascontiguousarray(x, np.float32)[None] - 0.5, t[None], wt[None]
 
 
 class Data(torch.utils.data.Dataset):
-    def __init__(self, items, train, n=None, finger_occl: float = 0.35, dark: float = 0.0, weights=None):
+    def __init__(self, items, train, n=None, finger_occl: float = 0.35, dark: float = 0.0, weights=None,
+                 modal: bool = False, clean=None):
         self.items, self.train, self.n, self.finger_occl = items, train, n or len(items), finger_occl
         self.dark = dark
+        self.modal, self.clean = modal, clean
         self.p = None if weights is None else np.asarray(weights, np.float64) / np.sum(weights)
 
     def __len__(self):
@@ -261,15 +306,22 @@ class Data(torch.utils.data.Dataset):
             it = self.items[k % len(self.items)]
         else:
             it = self.items[rng.choice(len(self.items), p=self.p) if self.p is not None else rng.integers(len(self.items))]
-        x, t = sample(it, rng, self.train, finger_occl=self.finger_occl, dark=self.dark)
-        return torch.from_numpy(x), torch.from_numpy(t)
+        known = self.clean is None or any(c in it['take'] for c in self.clean)
+        x, t, w = sample(it, rng, self.train, finger_occl=self.finger_occl, dark=self.dark, modal=self.modal,
+                         inside_known=known)
+        return torch.from_numpy(x), torch.from_numpy(t), torch.from_numpy(w)
 
 
-def loss_fn(logits, t):
-    bce = F.binary_cross_entropy_with_logits(logits, t, pos_weight=torch.tensor(3.0, device=t.device))
-    p = torch.sigmoid(logits)
-    inter = (p * t).sum((1, 2, 3))
-    dice = 1 - (2 * inter + 1) / (p.sum((1, 2, 3)) + t.sum((1, 2, 3)) + 1)
+def loss_fn(logits, t, w=None):
+    """BCE + Dice; w (0/1 per pixel): only where 1 counts (--modal-clean)."""
+    if w is None:
+        w = torch.ones_like(t)
+    bce = F.binary_cross_entropy_with_logits(logits, t, weight=w, pos_weight=torch.tensor(3.0, device=t.device),
+                                             reduction='sum') / w.sum().clamp(min=1.0)
+    p = torch.sigmoid(logits) * w
+    tw = t * w
+    inter = (p * tw).sum((1, 2, 3))
+    dice = 1 - (2 * inter + 1) / (p.sum((1, 2, 3)) + tw.sum((1, 2, 3)) + 1)
     return bce + 0.5 * dice.mean()
 
 
@@ -277,7 +329,7 @@ def evaluate(net, dl, dev):
     net.eval()
     tp = fp = fn = 0.0
     with torch.no_grad():
-        for x, t in dl:
+        for x, t, *_ in dl:
             p = (torch.sigmoid(net(x.to(dev))) > 0.5).float().cpu()
             tb = (t > 0.5).float()
             tp += (p * tb).sum().item()
@@ -306,6 +358,12 @@ def main():
                     help='probability of the synthetic dark-mode scene per view (tools/dark_synth.py)')
     ap.add_argument('--weight', nargs='*', default=[], metavar='PREFIX:W',
                     help='sampling weight for views whose take starts with PREFIX (default 1)')
+    ap.add_argument('--modal', action='store_true',
+                    help='synthetic fingers are not screen in the target: the finger cut-out network (docs/fingers.md)')
+    ap.add_argument('--modal-clean', nargs='*', metavar='SUBSTR',
+                    help='with --modal: takes whose name contains one of these have no real finger on the screen; '
+                         "elsewhere the loss ignores the screen's finger-like pixels (its labels are the whole screen "
+                         'under fingers)')
     a = ap.parse_args()
     items = load_manifest(a.data)
     tails = {t: int(i) for t, i in (v.rsplit(':', 1) for v in a.val_tail)}
@@ -324,14 +382,16 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=a.epochs * a.steps)
     wmap = [(p, float(w)) for p, w in (v.rsplit(':', 1) for v in a.weight)]
     weights = [next((w for p, w in wmap if it['take'].startswith(p)), 1.0) for it in tr] if wmap else None
+    if a.modal_clean is not None and not a.modal:
+        ap.error('--modal-clean needs --modal')
     dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch, finger_occl=a.finger_occl, dark=a.dark_synth,
-                                          weights=weights),
+                                          weights=weights, modal=a.modal, clean=a.modal_clean),
                                      a.batch, num_workers=a.workers, persistent_workers=True)
     dv = torch.utils.data.DataLoader(Data(va, False), 32, num_workers=2) if va else None
     for ep in range(a.epochs):
         t0, tot = time.time(), 0.0
-        for x, t in dl:
-            loss = loss_fn(net(x.to(dev)), t.to(dev))
+        for x, t, w in dl:
+            loss = loss_fn(net(x.to(dev)), t.to(dev), w.to(dev))
             opt.zero_grad()
             loss.backward()
             opt.step()

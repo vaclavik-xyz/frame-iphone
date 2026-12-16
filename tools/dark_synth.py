@@ -164,9 +164,10 @@ def distractor_screen(img: np.ndarray, phone_quad, rng: np.random.Generator,
     return _blend_inside(img, warped, mask, float(rng.uniform(0.75, 1.0)))
 
 
-def two_thumbs(img: np.ndarray, quad, rng: np.random.Generator) -> np.ndarray:
+def two_thumbs(img: np.ndarray, quad, rng: np.random.Generator, occ_out: np.ndarray | None = None) -> np.ndarray:
     """Two thumbs reaching onto the display from its two long sides (typing with both
-    hands), and the hands' heels below them."""
+    hands), and the hands' heels below them. occ_out (float32, the image's size): the
+    thumbs' coverage is max-ed into it (tools/nn_train.py --modal)."""
     q = np.asarray(quad, np.float32)
     d01 = float(np.linalg.norm(q[1] - q[0]))
     d12 = float(np.linalg.norm(q[2] - q[1]))
@@ -196,13 +197,15 @@ def two_thumbs(img: np.ndarray, quad, rng: np.random.Generator) -> np.ndarray:
         m = cv2.GaussianBlur(m, (0, 0), float(rng.uniform(0.8, 2.0)))
         skin = np.clip(tone + rng.normal(0, 5, img.shape[:2]), 0, 255).astype(np.float32)
         out = out * (1 - m) + skin * m
+        if occ_out is not None:
+            np.maximum(occ_out, m, out=occ_out)
     return out.clip(0, 255).astype(np.uint8)
 
 
 def augment_dark(img: np.ndarray, corners, rng: np.random.Generator, p_ui: float = 0.4,
-                 p_distract: float = 0.4, p_thumbs: float = 0.25) -> np.ndarray:
+                 p_distract: float = 0.4, p_thumbs: float = 0.25, occ_out: np.ndarray | None = None) -> np.ndarray:
     """The dark-mode scene on one view: corners None for a view without a phone (only
-    distractor screens, hard negatives)."""
+    distractor screens, hard negatives). occ_out: see two_thumbs."""
     if corners is None:
         if rng.random() < p_distract:
             for _ in range(int(rng.integers(1, 3))):
@@ -215,5 +218,5 @@ def augment_dark(img: np.ndarray, corners, rng: np.random.Generator, p_ui: float
     if rng.random() < p_ui:
         img = phone_dark_ui(img, q, rng)
     if rng.random() < p_thumbs:
-        img = two_thumbs(img, q, rng)
+        img = two_thumbs(img, q, rng, occ_out=occ_out)
     return img
