@@ -648,6 +648,18 @@
     "rate_hz": 100.0,
     "name": "€€€€€€€€€€"
    }
+  },
+  {
+   "name": "hello_name_two_byte_ends_at_32",
+   "hex": "464d494d01040000050000000000c842c48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48dc48d",
+   "decoded": {
+    "type": "HELLO",
+    "seq": 5,
+    "flags": 0,
+    "count": 0,
+    "rate_hz": 100.0,
+    "name": "čččččččččččččččč"
+   }
   }
  ],
  "invalid": [

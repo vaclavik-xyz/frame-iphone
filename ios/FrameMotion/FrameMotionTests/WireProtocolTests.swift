@@ -7,7 +7,7 @@ import XCTest
 ///
 /// Golden vector source: `imu_v1_vectors.json` was copied verbatim from
 /// `tests/data/imu_v1_vectors.json` on branch `t3/phone-imu-fusion`
-/// (commit `173cc2c`), matching the authoritative spec in `docs/imu.md`.
+/// (commit `6927730`), matching the authoritative spec in `docs/imu.md`.
 final class WireProtocolTests: XCTestCase {
 
     // MARK: - Golden vector JSON structures
@@ -164,6 +164,19 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(hello.name, String(repeating: "€", count: 10))
     }
 
+    func testHelloKeepsSixteenTwoByteCharactersAt32ByteBoundary() throws {
+        let seventeenC = String(repeating: "č", count: 17) // 34 UTF-8 bytes
+        let encoded = WireProtocol.encodeHello(rateHz: 100.0, name: seventeenC, seq: 5)
+        XCTAssertEqual(encoded.count, WireProtocol.helloPacketSize)
+
+        let decoded = try WireProtocol.decode(encoded)
+        guard case .hello(let hello) = decoded else {
+            return XCTFail("Expected HELLO packet")
+        }
+        XCTAssertEqual(hello.name, String(repeating: "č", count: 16))
+        XCTAssertEqual(hello.name.utf8.count, 32)
+    }
+
     func testEncodeSamplesRejectsOutOfRangeCounts() {
         XCTAssertThrowsError(try WireProtocol.encodeSamples([], seq: 0))
 
@@ -267,6 +280,33 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(qNorm, 1.0, accuracy: 1e-5)
         XCTAssertEqual(gNorm, 1.0, accuracy: 1e-5)
         XCTAssertTrue(sample.rotX.isFinite && sample.rotY.isFinite && sample.rotZ.isFinite)
+    }
+
+    func testSyntheticMotionBodyFrameGyroMatchesQuaternionDerivative() {
+        let t0 = 50.73
+        let dt = 0.002
+        let s0 = SyntheticMotionGenerator.sample(at: t0, startTime: 50.0)
+        let s1 = SyntheticMotionGenerator.sample(at: t0 + dt, startTime: 50.0)
+
+        // Body-frame integration: q_pred = normalize(q0 + 0.5 * dt * (q0 ⊗ (wx, wy, wz, 0)))
+        let qx = Double(s0.quatX), qy = Double(s0.quatY), qz = Double(s0.quatZ), qw = Double(s0.quatW)
+        let wx = Double(s0.rotX), wy = Double(s0.rotY), wz = Double(s0.rotZ)
+
+        let dqx = 0.5 * (qw * wx + qy * wz - qz * wy)
+        let dqy = 0.5 * (qw * wy - qx * wz + qz * wx)
+        let dqz = 0.5 * (qw * wz + qx * wy - qy * wx)
+        let dqw = 0.5 * (-qx * wx - qy * wy - qz * wz)
+
+        let px = qx + dt * dqx
+        let py = qy + dt * dqy
+        let pz = qz + dt * dqz
+        let pw = qw + dt * dqw
+        let norm = sqrt(px * px + py * py + pz * pz + pw * pw)
+
+        XCTAssertEqual(px / norm, Double(s1.quatX), accuracy: 1e-4)
+        XCTAssertEqual(py / norm, Double(s1.quatY), accuracy: 1e-4)
+        XCTAssertEqual(pz / norm, Double(s1.quatZ), accuracy: 1e-4)
+        XCTAssertEqual(pw / norm, Double(s1.quatW), accuracy: 1e-4)
     }
 
     // MARK: - Helpers
