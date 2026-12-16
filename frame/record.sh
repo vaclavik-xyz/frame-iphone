@@ -10,7 +10,10 @@
 #        FIP_STAGE=0 (write straight to disk instead of staging the take in /dev/shm),
 #        FIP_MIRROR=1 (also the AirPlay mirror from frame/airplay.sh, grey, FIP_MIRROR_LONG px
 #        on the long side, default 320, as mirror.bin: fip/mirror_rec.py; FIP_MIRROR_PORT,
-#        default 38790)
+#        default 38790),
+#        FIP_IMU=1 (also the phone's IMU from the FrameMotion app as imu.bin, every UDP datagram
+#        with its time: fip/imu.py record, read by fip/sources/imu.py; FIP_IMU_PORT, default
+#        38800, must be free: not while fip.live --imu runs)
 #
 # Staging: twice, recording at the full rate (about 83 MB/s) to disk ended with SteamVR's
 # compositor killed by SIGXCPU about 20 s in, roughly when the dirty pages reached the
@@ -56,6 +59,12 @@ mport=${FIP_MIRROR_PORT:-38790}
 if [ "$mirror" = 1 ]; then
   [ -x "$repo/.venv/bin/python" ] || die "FIP_MIRROR=1 needs the venv: run frame/setup.sh"
   ss -ltnH "sport = :$mport" | grep -q . || die "FIP_MIRROR=1: nothing listens on port $mport (start frame/airplay.sh)"
+fi
+imu=${FIP_IMU:-0}
+iport=${FIP_IMU_PORT:-38800}
+if [ "$imu" = 1 ]; then
+  [ -x "$repo/.venv/bin/python" ] || die "FIP_IMU=1 needs the venv: run frame/setup.sh"
+  ! ss -lunH "sport = :$iport" | grep -q . || die "FIP_IMU=1: UDP port $iport is taken (fip.live --imu? tools/imu_check.py?)"
 fi
 
 if [ "$dir" != "$final" ]; then
@@ -119,9 +128,19 @@ stop_mirror() {   # by its own pid; it writes mirror.json on SIGINT
   fi
   return 0
 }
+ipid=
+stop_imu() {   # by its own pid; it writes imu.json on SIGINT
+  if [ -n "$ipid" ]; then
+    kill -INT "$ipid" 2>/dev/null || true
+    wait "$ipid" 2>/dev/null || true
+    ipid=
+  fi
+  return 0
+}
 stop_all() {
   stop_poselog
   stop_mirror
+  stop_imu
   [ -e "$pidfile" ] && "$ft/hands/ft-hands-stop" "$pidfile" >/dev/null 2>&1 || true
   if [ "$started_camd" = 1 ] && [ "${FIP_KEEP_CAMD:-0}" != 1 ]; then
     systemctl --user stop fip-camd.service 2>/dev/null || true
@@ -150,6 +169,13 @@ if [ "$mirror" = 1 ]; then
      --port "$mport" --long "${FIP_MIRROR_LONG:-320}") 2>"$dir/mirror.log" &
   mpid=$!
 fi
+if [ "$imu" = 1 ]; then
+  # host python: the datagrams' times on the same CLOCK_MONOTONIC as the poses and sets (a few
+  # tens of kB/s, staged with the rest); stopped with the mirror, the cap is a backstop
+  (cd "$repo" && exec .venv/bin/python -m fip.imu record "$dir/imu.bin" --seconds $((seconds + 20)) \
+     --port "$iport") 2>"$dir/imu.log" &
+  ipid=$!
+fi
 "$inbox" "$poselog" "$dir/poses.jsonl" --seconds $((seconds + 3)) 2>"$dir/poselog.log" &
 plog=$!
 sleep 0.5
@@ -176,6 +202,7 @@ set -e
 stop_poselog
 wait "$plog" 2>/dev/null || true
 stop_mirror
+stop_imu
 off1=$(raw_minus_mono)
 end_ns=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC))')
 journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"$dir/ft-camd.log" 2>/dev/null || true
@@ -183,14 +210,14 @@ journalctl --user -u fip-camd --no-pager -o cat --since "-$((seconds + 20))s" >"
 stop_all
 
 NAME="$name" NOTE="$note" SECONDS_="$seconds" OFF0="$off0" OFF1="$off1" START="$start_ns" END="$end_ns" \
-HZ="${FIP_RECORD_HZ:-}" MIRROR="$mirror" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
+HZ="${FIP_RECORD_HZ:-}" MIRROR="$mirror" IMU="$imu" CAMD="$camd_src" FTREL="$(readlink -f "$ft")" RC="$rc" python3 - "$dir/meta.json" <<'EOF'
 import json, os, sys
 e = os.environ
 json.dump(dict(name=e['NAME'], note=e['NOTE'], seconds=float(e['SECONDS_']),
                start_mono_ns=int(e['START']), end_mono_ns=int(e['END']),
                raw_minus_mono_ns=int(e['OFF0']), raw_minus_mono_end_ns=int(e['OFF1']),
                camd=e['CAMD'], record_hz=int(e['HZ'] or 0), frametop_release=e['FTREL'], ft_hands_rc=int(e['RC']),
-               mirror=e['MIRROR'] == '1'),
+               mirror=e['MIRROR'] == '1', imu=e['IMU'] == '1'),
           open(sys.argv[1], 'w'), indent=1)
 EOF
 move_to_disk

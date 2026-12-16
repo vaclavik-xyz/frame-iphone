@@ -19,7 +19,12 @@ docs/recording.md).
 3. **Fingers** (optional, docs/fingers.md "Live test"): the mirror with
    `--finger-cutout models/fingers-g2-w8.onnx`; does the real thumb show through the
    picture, on a white and on a dark-mode screen?
-4. **Timing** (`--log FILE`): phone lying still on the desk, screen lit; head turns left
+4. **The phone's IMU** (optional, docs/imu.md "Using it"): the FrameMotion app streaming;
+   first `tools/imu_check.py` on the Frame (rate, loss, clock), then
+   `frame/live.sh --imu --pose-log P --render-log R --imu-log I`: the same moves as step 1-2.
+   Does the overlay keep up with fast turns, and does it shake at rest? Then
+   `tools/imu_calib.py P I` for `--imu-shift` and the conventions.
+5. **Timing** (`--log FILE`): phone lying still on the desk, screen lit; head turns left
    and right for 20 s. A still phone drawn wandering with the head means the frames'
    capture time and the head pose are out of step (camera delay, or ft-camd frames older
    than their stamps).
