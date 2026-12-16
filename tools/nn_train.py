@@ -12,6 +12,7 @@ darkened and painted over with random blobs, so that it is the outline, not the 
 that is learnt.
 
 usage: python tools/nn_train.py DATA... --out models/screen.onnx [--epochs 40] [--val TAKE...]
+                                [--init screen.pt] [--dark-synth 0.4] [--weight TAKEPREFIX:W ...]
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tools.dark_synth import augment_dark  # noqa: E402
 
 CROP = 256
 
@@ -198,10 +200,15 @@ def occlude_fingers(img, corners, rng):
     return out.clip(0, 255).astype(np.uint8)
 
 
-def sample(it, rng, train=True, finger_occl: float = 0.35):
+def sample(it, rng, train=True, finger_occl: float = 0.35, dark: float = 0.0):
     img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     m = mask_of(img.shape, it['corners'])
-    if train and it['corners'] is not None and rng.random() < 0.33:
+    synth = train and dark > 0 and rng.random() < dark
+    if synth:
+        # the dark-mode scene (tools/dark_synth.py): dark UI on the phone, a dark-text
+        # laptop screen behind it, two thumbs; on views without a phone, hard negatives
+        img = augment_dark(img, it['corners'], rng)
+    elif train and it['corners'] is not None and rng.random() < 0.33:
         img = darken(img, m, rng)
     if train and it['corners'] is not None and finger_occl > 0 and rng.random() < finger_occl:
         img = occlude_fingers(img, it['corners'], rng)
@@ -240,16 +247,21 @@ def sample(it, rng, train=True, finger_occl: float = 0.35):
 
 
 class Data(torch.utils.data.Dataset):
-    def __init__(self, items, train, n=None, finger_occl: float = 0.35):
+    def __init__(self, items, train, n=None, finger_occl: float = 0.35, dark: float = 0.0, weights=None):
         self.items, self.train, self.n, self.finger_occl = items, train, n or len(items), finger_occl
+        self.dark = dark
+        self.p = None if weights is None else np.asarray(weights, np.float64) / np.sum(weights)
 
     def __len__(self):
         return self.n
 
     def __getitem__(self, k):
         rng = np.random.default_rng(None if self.train else k)
-        it = self.items[k % len(self.items)] if not self.train else self.items[rng.integers(len(self.items))]
-        x, t = sample(it, rng, self.train, finger_occl=self.finger_occl)
+        if not self.train:
+            it = self.items[k % len(self.items)]
+        else:
+            it = self.items[rng.choice(len(self.items), p=self.p) if self.p is not None else rng.integers(len(self.items))]
+        x, t = sample(it, rng, self.train, finger_occl=self.finger_occl, dark=self.dark)
         return torch.from_numpy(x), torch.from_numpy(t)
 
 
@@ -289,6 +301,11 @@ def main():
     ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET',
                     help="a take's sets from SET on held out (its start trains)")
     ap.add_argument('--workers', type=int, default=6)
+    ap.add_argument('--init', help='start from this state dict (.pt) of the same architecture')
+    ap.add_argument('--dark-synth', type=float, default=0.0,
+                    help='probability of the synthetic dark-mode scene per view (tools/dark_synth.py)')
+    ap.add_argument('--weight', nargs='*', default=[], metavar='PREFIX:W',
+                    help='sampling weight for views whose take starts with PREFIX (default 1)')
     a = ap.parse_args()
     items = load_manifest(a.data)
     tails = {t: int(i) for t, i in (v.rsplit(':', 1) for v in a.val_tail)}
@@ -299,10 +316,16 @@ def main():
         len(tr), sum(it['corners'] is not None for it in tr), len(va), a.arch))
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
     net = (MobileUNet(pretrained=True) if a.arch == 'mobilenetv3' else ScreenNet()).to(dev)
+    if a.init:
+        net.load_state_dict(torch.load(a.init, map_location=dev, weights_only=True))
+        print('init from', a.init, flush=True)
     lr = a.lr if a.lr is not None else (1e-3 if a.arch == 'mobilenetv3' else 2e-3)
     opt = torch.optim.AdamW(net.parameters(), lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=a.epochs * a.steps)
-    dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch, finger_occl=a.finger_occl),
+    wmap = [(p, float(w)) for p, w in (v.rsplit(':', 1) for v in a.weight)]
+    weights = [next((w for p, w in wmap if it['take'].startswith(p)), 1.0) for it in tr] if wmap else None
+    dl = torch.utils.data.DataLoader(Data(tr, True, a.steps * a.batch, finger_occl=a.finger_occl, dark=a.dark_synth,
+                                          weights=weights),
                                      a.batch, num_workers=a.workers, persistent_workers=True)
     dv = torch.utils.data.DataLoader(Data(va, False), 32, num_workers=2) if va else None
     for ep in range(a.epochs):

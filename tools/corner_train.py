@@ -31,6 +31,7 @@ import torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fip.corner_net import CROP_SIZE, decode_4peaks_numpy, extract_square_crop  # noqa: E402
 from fip.detect import clockwise  # noqa: E402
+from tools.dark_synth import augment_dark  # noqa: E402
 from tools.nn_train import darken, load_manifest, mask_of, occlude_fingers  # noqa: E402
 
 
@@ -314,14 +315,20 @@ def warp_crop(img: np.ndarray, M_aff: np.ndarray, scale: float) -> np.ndarray:
 
 
 def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
-                  neg_prob: float = 0.30, jpeg_bytes: bytes | None = None) -> tuple[np.ndarray, np.ndarray, float]:
-    """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0)."""
+                  neg_prob: float = 0.30, jpeg_bytes: bytes | None = None,
+                  dark: float = 0.0) -> tuple[np.ndarray, np.ndarray, float]:
+    """Return (x (1,256,256), corners_norm (4,2), present 0.0/1.0). dark: probability of
+    the synthetic dark-mode scene (tools/dark_synth.py) on the whole view first."""
     if jpeg_bytes is not None:
         img = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_GRAYSCALE)
     else:
         img = cv2.imread(it['path'], cv2.IMREAD_GRAYSCALE)
     h, w = img.shape[:2]
     is_pos = it['corners'] is not None
+    dark_done = False
+    if train and dark > 0 and rng.random() < dark:
+        img = augment_dark(img, it['corners'], rng)
+        dark_done = True
 
     # Either a true negative item, or a random background crop far from the phone on positive images
     make_neg = (not is_pos) or (train and rng.random() < neg_prob)
@@ -406,15 +413,15 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
 
     # Positive crop centered around the phone with full 360-deg rotation, wide margin, and bounded jitter
     q = canonical_quad(it['corners'])
-    if train:
+    if train and not dark_done:
         u = rng.random()
         if u < 0.35:
             img = synth_screen_ui(img, q, rng)
         elif u < 0.60:
             m = mask_of(img.shape, q)
             img = darken(img, m, rng)
-        if rng.random() < 0.45:
-            img = occlude_fingers(img, q, rng)
+    if train and rng.random() < 0.45:
+        img = occlude_fingers(img, q, rng)
 
     q_centre = q.mean(axis=0)
     # Use the phone's actual long-side length so scale is rotation-invariant and matches inference margin=1.65
@@ -462,10 +469,13 @@ def sample_corner(it: dict, rng: np.random.Generator, train: bool = True,
 
 
 class CornerDataset(torch.utils.data.Dataset):
-    def __init__(self, items: list[dict], train: bool, n: int | None = None, cache_ram: bool = False):
+    def __init__(self, items: list[dict], train: bool, n: int | None = None, cache_ram: bool = False,
+                 dark: float = 0.0, weights=None):
         self.items = items
         self.train = train
         self.n = n or len(items)
+        self.dark = dark
+        self.p = None if weights is None else np.asarray(weights, np.float64) / np.sum(weights)
         self.cache: list[bytes] | None = None
         if cache_ram:
             self.cache = [open(it['path'], 'rb').read() for it in items]
@@ -475,10 +485,13 @@ class CornerDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, k: int):
         rng = np.random.default_rng(None if self.train else k)
-        idx = int(rng.integers(len(self.items))) if self.train else (k % len(self.items))
+        if not self.train:
+            idx = k % len(self.items)
+        else:
+            idx = int(rng.choice(len(self.items), p=self.p)) if self.p is not None else int(rng.integers(len(self.items)))
         it = self.items[idx]
         jb = self.cache[idx] if self.cache is not None else None
-        x, qn, pres = sample_corner(it, rng, self.train, jpeg_bytes=jb)
+        x, qn, pres = sample_corner(it, rng, self.train, jpeg_bytes=jb, dark=self.dark)
         return torch.from_numpy(x), torch.from_numpy(qn), torch.tensor(pres, dtype=torch.float32)
 
 
@@ -538,6 +551,11 @@ def main():
     ap.add_argument('--val', nargs='*', default=[])
     ap.add_argument('--val-tail', nargs='*', default=[], metavar='TAKE:SET')
     ap.add_argument('--workers', type=int, default=6)
+    ap.add_argument('--init', help='start from this state dict (.pt) of the same backbone and head')
+    ap.add_argument('--dark-synth', type=float, default=0.0,
+                    help='probability of the synthetic dark-mode scene per view (tools/dark_synth.py)')
+    ap.add_argument('--weight', nargs='*', default=[], metavar='PREFIX:W',
+                    help='sampling weight for views whose take starts with PREFIX (default 1)')
     a = ap.parse_args()
 
     items = load_manifest(a.data)
@@ -551,6 +569,9 @@ def main():
     out_ch = 1 if a.peaks else 4
     dev = torch.device('mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu')
     net = CornerNetModel(pretrained=True, hi_res=a.hi_res, backbone=a.backbone, out_channels=out_ch).to(dev)
+    if a.init:
+        net.load_state_dict(torch.load(a.init, map_location=dev, weights_only=True))
+        print('init from', a.init, flush=True)
     teacher = None
     if a.teacher:
         teacher = CornerNetModel(pretrained=False, hi_res=a.hi_res, backbone=a.teacher_backbone, out_channels=out_ch).to(dev)
@@ -562,7 +583,9 @@ def main():
     opt = torch.optim.AdamW(net.parameters(), a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * a.steps)
     dl = torch.utils.data.DataLoader(
-        CornerDataset(tr, True, a.steps * a.batch, cache_ram=a.cache_ram),
+        CornerDataset(tr, True, a.steps * a.batch, cache_ram=a.cache_ram, dark=a.dark_synth,
+                      weights=[next((float(w) for p, w in (v.rsplit(':', 1) for v in a.weight)
+                                     if it['take'].startswith(p)), 1.0) for it in tr] if a.weight else None),
         a.batch, num_workers=a.workers, persistent_workers=True, pin_memory=(dev.type == 'cuda'),
     )
     dv = torch.utils.data.DataLoader(CornerDataset(va, False, cache_ram=a.cache_ram), 32, num_workers=2) if va else None

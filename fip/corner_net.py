@@ -193,6 +193,7 @@ class HybridScreenNet:
         whole_image_fallback: bool = False,
         corners_when_unlit: bool = False,
         edges: str = 'all4',
+        blob_corners: bool = False,
     ):
         self.coarse_path = coarse_path
         self.corner_path = corner_path
@@ -203,6 +204,7 @@ class HybridScreenNet:
         self.cascade = bool(cascade)
         self.whole_image_fallback = bool(whole_image_fallback)
         self.corners_when_unlit = bool(corners_when_unlit)
+        self.blob_corners = bool(blob_corners)
 
     def clone(self) -> 'HybridScreenNet':
         return HybridScreenNet(
@@ -215,6 +217,7 @@ class HybridScreenNet:
             whole_image_fallback=self.whole_image_fallback,
             corners_when_unlit=self.corners_when_unlit,
             edges=self.edges,
+            blob_corners=self.blob_corners,
         )
 
     accepts_pred_box = True
@@ -270,6 +273,10 @@ class HybridScreenNet:
                 seg_cands = self._finish(seg_found, img, mask, refine, self.edges, 'mask')
                 if seg_cands:
                     return self._sharpen(seg_cands, img, mask)
+            if self.blob_corners:
+                found = self._blob_quads(p, img, coarse)
+                if found:
+                    return self._finish(found, img, mask, refine, self.edges, 'corner')
 
         if not self.whole_image_fallback:
             return []
@@ -292,6 +299,33 @@ class HybridScreenNet:
             if q is not None:
                 found.append(q)
         return self._finish(found, img, mask, refine, self.edges, 'corner')
+
+    def _blob_quads(self, p: np.ndarray, img: np.ndarray, coarse: float) -> list[np.ndarray]:
+        """CornerNet's quad for each patch of the coarse mask, as a fallback when the
+        segmentation gave no candidate in the whole image (all or nothing): at
+        quarter size a dark-mode phone is a 15 x 35 px blob whose outline fit_quad rejects
+        (16 of 40 held-out views of the 2026-12-15 still-desk take got a quad although the
+        mask covered the phone in all 40, docs/network.md). Kept only when CornerNet is
+        confident (min_conf) and its quad's centre lies in the patch's box."""
+        bw = (p >= self.coarse.threshold).astype(np.uint8)
+        cs, _ = cv2.findContours(bw, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        out = []
+        for ct in cs:
+            if cv2.contourArea(ct) < self.min_area * coarse * coarse:
+                continue
+            bx, by, bw_px, bh_px = cv2.boundingRect(ct)
+            x0, y0, x1, y1 = bx / coarse, by / coarse, (bx + bw_px) / coarse, (by + bh_px) / coarse
+            q, _ = self.corners.predict_in_box(img, x0, y0, x1, y1, margin=1.65)
+            if q is None:
+                continue
+            (qx0, qy0), (qx1, qy1) = q.min(axis=0), q.max(axis=0)
+            q2, _ = self.corners.predict_in_box(img, qx0, qy0, qx1, qy1, margin=1.65)   # recentred
+            if q2 is not None:
+                q = q2
+            cx, cy = q.mean(axis=0)
+            if x0 <= cx <= x1 and y0 <= cy <= y1:
+                out.append(q)
+        return out
 
     def _sharpen(self, cands: list[Candidate], img: np.ndarray, mask: Optional[np.ndarray]) -> list[Candidate]:
         """Corners from CornerNet for segmentation candidates whose screen edges can't be
