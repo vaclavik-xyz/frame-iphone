@@ -1,0 +1,26 @@
+{
+  "note": "Dark-mode phone over dark-text laptop screens (docs/network.md). Truth: pseudo-labels (tools/dark_labels.py), corners from CornerNet corners-s1 checked by stereo; sets >= 600 held out of every model trained on these takes. Smoothed truth: tools/smooth_labels.py (+-3 sets), bench/labels-dark-smooth/.",
+  "takes": [
+    {
+      "name": "20261215-011622-twohands-light",
+      "path": "/home/steamos/frame-iphone-rec/20261215-011622-twohands-light",
+      "role": "positive",
+      "from_set": 600,
+      "labels": "bench/labels-dark-smooth/20261215-011622-twohands-light.jsonl"
+    },
+    {
+      "name": "20261215-011807-dark-content",
+      "path": "/home/steamos/frame-iphone-rec/20261215-011807-dark-content",
+      "role": "positive",
+      "from_set": 600,
+      "labels": "bench/labels-dark-smooth/20261215-011807-dark-content.jsonl"
+    },
+    {
+      "name": "20261215-011908-still-desk-type",
+      "path": "/home/steamos/frame-iphone-rec/20261215-011908-still-desk-type",
+      "role": "positive",
+      "from_set": 600,
+      "labels": "bench/labels-dark-smooth/20261215-011908-still-desk-type.jsonl"
+    }
+  ]
+}

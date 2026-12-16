@@ -59,6 +59,20 @@ class Result:
     by_net: bool = False                  # acquired without the island (PhoneTracker._by_net)
 
 
+def screen_levels(img: np.ndarray, corners: np.ndarray, inset: float = 0.84) -> tuple[float, float]:
+    """(median, 90th percentile) grey inside a quad, rectified to 32 x 64 and shrunk about
+    its centre (inset) so the bezel and the outline's error stay out."""
+    q = np.asarray(corners, np.float32)
+    if np.linalg.norm(q[1] - q[0]) > np.linalg.norm(q[2] - q[1]):
+        q = np.roll(q, -1, axis=0)
+    c = q.mean(axis=0)
+    q = c + (q - c) * inset
+    M = cv2.getPerspectiveTransform(q, np.array([[0, 0], [31, 0], [31, 63], [0, 63]], np.float32))
+    r = cv2.warpPerspective(img, M, (32, 64), flags=cv2.INTER_AREA)
+    med, p90 = np.percentile(r, [50, 90])
+    return float(med), float(p90)
+
+
 def _closest_point(o1, d1, o2, d2):
     w = o1 - o2
     a, b, c, d, e = d1 @ d1, d1 @ d2, d2 @ d2, d1 @ w, d2 @ w
@@ -79,7 +93,7 @@ class PhoneTracker:
                  island_score=80.0, island_dip=100.0, full_res_every=3,
                  steady_n=6, steady_s=1.0, steady_m=0.015, steady_scale=(0.85, 1.0),
                  net=None, lit=True, net_acquire_rms=0.003, flow_bridge=True, parallel=True,
-                 turn_sets=3):
+                 turn_sets=3, acquire_content=(70.0, 40.0)):
         """net: a fip.screen_net.ScreenNet whose candidates are added to the lit-quad
         detector's (lit=False: the network's alone), docs/network.md."""
         self.net, self.lit = net, lit
@@ -109,6 +123,12 @@ class PhoneTracker:
         # posed sets in a row say so: a phone can't turn over in 33 ms, but one misread
         # island (dark app, keyboard at the bottom) did, flipping the overlay (live test t14).
         self.turn_sets = turn_sets
+        # Acquiring without the island (_by_net, _steady), every chosen view must show the
+        # screen lit or with content: a black display is the same as a switched-off one, and
+        # a phone with its screen off held in two hands posed 39 sets of the 2314 no-phone
+        # take with networks trained on dark-mode phones (2026-12-16, docs/network.md).
+        # (median grey, p90 - p50) inside the quad, rectified and inset; None: off.
+        self.acquire_content = acquire_content
         self._turn_votes = 0
         self.island_mm: list[float] = []           # recent island_from_edge measurements
         self.island_every = 5                      # measure it every 5th posed set (4 px/mm crops)
@@ -294,7 +314,7 @@ class PhoneTracker:
                     best, score = p, sc
                     break
             if best is None:
-                best = self._by_net(poses)
+                best = self._by_net(poses, fs)
                 if best is not None:
                     res.by_net = True
                 else:
@@ -349,7 +369,21 @@ class PhoneTracker:
                 self.flow.update(fs.t_ns, cam_imgs, corners_by_cam, is_flow=used_flow)
         return res
 
-    def _by_net(self, poses):
+    def _content(self, fs: FrameSet, chosen) -> bool:
+        """Every chosen view shows a lit screen or content (acquire_content), see __init__."""
+        if self.acquire_content is None:
+            return True
+        lit, contrast = self.acquire_content
+        for k, c in chosen.items():
+            f = fs.frames.get(k)
+            if f is None:
+                continue
+            med, p90 = screen_levels(f.image, c.corners)
+            if med < lit and p90 - med < contrast:
+                return False
+        return True
+
+    def _by_net(self, poses, fs=None):
         """Acquiring without the island: a stereo pose whose candidates the network found in
         both cameras, of the screen's size, fitting well. The network itself tells a phone's
         display from other bright quads (no candidate in the takes without a phone,
@@ -360,7 +394,8 @@ class PhoneTracker:
         from .screen_net import NET_LEVEL
         lo, hi = self.steady_scale
         ok = [p for p in poses if len(p[1]) == 2 and all(c.level == NET_LEVEL for c in p[1].values())
-              and p[0].rms_rad <= self.net_acquire_rms and lo < p[0].scale < hi]
+              and p[0].rms_rad <= self.net_acquire_rms and lo < p[0].scale < hi
+              and (fs is None or self._content(fs, p[1]))]
         return min(ok, key=lambda p: p[0].rms_rad) if ok else None
 
     def _steady(self, fs: FrameSet, poses, head):
@@ -371,7 +406,7 @@ class PhoneTracker:
         if not self.steady_n:
             return None
         lo, hi = self.steady_scale
-        fit = [p for p in poses if lo < p[0].scale < hi]
+        fit = [p for p in poses if lo < p[0].scale < hi and self._content(fs, p[1])]
         self.steady_seen = [(t, w) for t, w in self.steady_seen if fs.t_ns - t < self.steady_s * 1e9]
         if not fit:
             return None
