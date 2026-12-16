@@ -1,0 +1,417 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		F10000010000000000000001 /* FrameMotionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* FrameMotionApp.swift */; };
+		F10000020000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000020000000000000001 /* ContentView.swift */; };
+		F10000030000000000000001 /* MotionClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000030000000000000001 /* MotionClock.swift */; };
+		F10000040000000000000001 /* WireProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000040000000000000001 /* WireProtocol.swift */; };
+		F10000050000000000000001 /* StreamStats.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000050000000000000001 /* StreamStats.swift */; };
+		F10000060000000000000001 /* SyntheticMotionGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000060000000000000001 /* SyntheticMotionGenerator.swift */; };
+		F10000070000000000000001 /* BonjourBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000070000000000000001 /* BonjourBrowser.swift */; };
+		F10000080000000000000001 /* UDPStreamer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000080000000000000001 /* UDPStreamer.swift */; };
+		F10000090000000000000001 /* BackgroundKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000090000000000000001 /* BackgroundKeepAlive.swift */; };
+		F100000A0000000000000001 /* MotionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000A0000000000000001 /* MotionController.swift */; };
+		F100000B0000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F200000B0000000000000001 /* Assets.xcassets */; };
+		F100000C0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F200000C0000000000000001 /* PrivacyInfo.xcprivacy */; };
+		F10000210000000000000001 /* WireProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000210000000000000001 /* WireProtocolTests.swift */; };
+		F10000220000000000000001 /* imu_v1_vectors.json in Resources */ = {isa = PBXBuildFile; fileRef = F20000220000000000000001 /* imu_v1_vectors.json */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		F90000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F00000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F50000010000000000000001;
+			remoteInfo = FrameMotion;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		F20000010000000000000001 /* FrameMotionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameMotionApp.swift; sourceTree = "<group>"; };
+		F20000020000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		F20000030000000000000001 /* MotionClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionClock.swift; sourceTree = "<group>"; };
+		F20000040000000000000001 /* WireProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireProtocol.swift; sourceTree = "<group>"; };
+		F20000050000000000000001 /* StreamStats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamStats.swift; sourceTree = "<group>"; };
+		F20000060000000000000001 /* SyntheticMotionGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyntheticMotionGenerator.swift; sourceTree = "<group>"; };
+		F20000070000000000000001 /* BonjourBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourBrowser.swift; sourceTree = "<group>"; };
+		F20000080000000000000001 /* UDPStreamer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UDPStreamer.swift; sourceTree = "<group>"; };
+		F20000090000000000000001 /* BackgroundKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepAlive.swift; sourceTree = "<group>"; };
+		F200000A0000000000000001 /* MotionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionController.swift; sourceTree = "<group>"; };
+		F200000B0000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F200000C0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F200000D0000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F20000210000000000000001 /* WireProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireProtocolTests.swift; sourceTree = "<group>"; };
+		F20000220000000000000001 /* imu_v1_vectors.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = imu_v1_vectors.json; sourceTree = "<group>"; };
+		F20000910000000000000001 /* FrameMotion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FrameMotion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000920000000000000001 /* FrameMotionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FrameMotionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F30000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F30000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		F40000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				F40000020000000000000001 /* FrameMotion */,
+				F40000030000000000000001 /* FrameMotionTests */,
+				F40000040000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F40000020000000000000001 /* FrameMotion */ = {
+			isa = PBXGroup;
+			children = (
+				F20000010000000000000001 /* FrameMotionApp.swift */,
+				F20000020000000000000001 /* ContentView.swift */,
+				F20000030000000000000001 /* MotionClock.swift */,
+				F20000040000000000000001 /* WireProtocol.swift */,
+				F20000050000000000000001 /* StreamStats.swift */,
+				F20000060000000000000001 /* SyntheticMotionGenerator.swift */,
+				F20000070000000000000001 /* BonjourBrowser.swift */,
+				F20000080000000000000001 /* UDPStreamer.swift */,
+				F20000090000000000000001 /* BackgroundKeepAlive.swift */,
+				F200000A0000000000000001 /* MotionController.swift */,
+				F200000B0000000000000001 /* Assets.xcassets */,
+				F200000C0000000000000001 /* PrivacyInfo.xcprivacy */,
+				F200000D0000000000000001 /* Info.plist */,
+			);
+			path = FrameMotion;
+			sourceTree = "<group>";
+		};
+		F40000030000000000000001 /* FrameMotionTests */ = {
+			isa = PBXGroup;
+			children = (
+				F20000210000000000000001 /* WireProtocolTests.swift */,
+				F20000220000000000000001 /* imu_v1_vectors.json */,
+			);
+			path = FrameMotionTests;
+			sourceTree = "<group>";
+		};
+		F40000040000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F20000910000000000000001 /* FrameMotion.app */,
+				F20000920000000000000001 /* FrameMotionTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F50000010000000000000001 /* FrameMotion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F80000020000000000000001 /* Build configuration list for PBXNativeTarget "FrameMotion" */;
+			buildPhases = (
+				F60000010000000000000001 /* Sources */,
+				F30000010000000000000001 /* Frameworks */,
+				F70000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FrameMotion;
+			productName = FrameMotion;
+			productReference = F20000910000000000000001 /* FrameMotion.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F50000020000000000000001 /* FrameMotionTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F80000030000000000000001 /* Build configuration list for PBXNativeTarget "FrameMotionTests" */;
+			buildPhases = (
+				F60000020000000000000001 /* Sources */,
+				F30000020000000000000001 /* Frameworks */,
+				F70000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FA0000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = FrameMotionTests;
+			productName = FrameMotionTests;
+			productReference = F20000920000000000000001 /* FrameMotionTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					F50000010000000000000001 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					F50000020000000000000001 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = F50000010000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = F80000010000000000000001 /* Build configuration list for PBXProject "FrameMotion" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = cs;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				cs,
+				en,
+				Base,
+			);
+			mainGroup = F40000010000000000000001;
+			productRefGroup = F40000040000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F50000010000000000000001 /* FrameMotion */,
+				F50000020000000000000001 /* FrameMotionTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F70000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F100000B0000000000000001 /* Assets.xcassets in Resources */,
+				F100000C0000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F70000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F10000220000000000000001 /* imu_v1_vectors.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F60000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F10000010000000000000001 /* FrameMotionApp.swift in Sources */,
+				F10000020000000000000001 /* ContentView.swift in Sources */,
+				F10000030000000000000001 /* MotionClock.swift in Sources */,
+				F10000040000000000000001 /* WireProtocol.swift in Sources */,
+				F10000050000000000000001 /* StreamStats.swift in Sources */,
+				F10000060000000000000001 /* SyntheticMotionGenerator.swift in Sources */,
+				F10000070000000000000001 /* BonjourBrowser.swift in Sources */,
+				F10000080000000000000001 /* UDPStreamer.swift in Sources */,
+				F10000090000000000000001 /* BackgroundKeepAlive.swift in Sources */,
+				F100000A0000000000000001 /* MotionController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F60000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F10000210000000000000001 /* WireProtocolTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FA0000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F50000010000000000000001 /* FrameMotion */;
+			targetProxy = F90000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		FB0000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		FB0000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		FB0000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FrameMotion/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.vaclavik.framemotion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		FB0000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = FrameMotion/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.vaclavik.framemotion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		FB0000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.vaclavik.framemotion.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FrameMotion.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FrameMotion";
+			};
+			name = Debug;
+		};
+		FB0000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.vaclavik.framemotion.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FrameMotion.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/FrameMotion";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F80000010000000000000001 /* Build configuration list for PBXProject "FrameMotion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FB0000010000000000000001 /* Debug */,
+				FB0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F80000020000000000000001 /* Build configuration list for PBXNativeTarget "FrameMotion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FB0000030000000000000001 /* Debug */,
+				FB0000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F80000030000000000000001 /* Build configuration list for PBXNativeTarget "FrameMotionTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FB0000050000000000000001 /* Debug */,
+				FB0000060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F00000010000000000000001 /* Project object */;
+}
