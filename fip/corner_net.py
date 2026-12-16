@@ -298,7 +298,8 @@ class HybridScreenNet:
         return self._finish(found, img, mask, refine)
 
     def _blob_quads(self, p: np.ndarray, img: np.ndarray, coarse: float) -> list[np.ndarray]:
-        """CornerNet's quad for each patch of the coarse mask that gave no candidate: at
+        """CornerNet's quad for each patch of the coarse mask, as a fallback when the
+        segmentation gave no candidate in the whole image (all or nothing): at
         quarter size a dark-mode phone is a 15 x 35 px blob whose outline fit_quad rejects
         (16 of 40 held-out views of the 2026-12-15 still-desk take got a quad although the
         mask covered the phone in all 40, docs/network.md). Kept only when CornerNet is

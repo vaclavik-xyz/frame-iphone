@@ -232,8 +232,10 @@ thumbs; on phone-free views the pasted screens are hard negatives. Fine-tuned on
 50% of views (`nn_train.py --dark-synth`, `corner_train.py --dark-synth`, `--init` from the
 current models): `screen-s1` (from v6, val IoU 0.886), `screen-s2` (from v4, 0.875),
 `corners-s1` (from v7-peaks-large, val_med 1.20 px). Offline (`tools/corner_eval.py`, its new
-`dark_scene` regime) corners-s1 beats v7-large everywhere (dark scene 1.19 / 1.88 px, 100%,
-against 2.63 / 5.61 px, 94%; no false positives in 236 + 236 negatives), but replayed on
+`dark_scene` regime, its own random stream so the other regimes match the table above)
+corners-s1 is as good as v7-large or better everywhere (clean 1.15 / 1.67 px, dark scene
+1.20 / 1.81 px, 100%, against 2.59 / 6.10 px, 91%; false positives 0/235 and 0/235 with
+pasted dark screens, v7-large 1/235), but replayed on
 the Frame (`tools/dark_eval.py`, all sets, network alone, cascade) nothing poses:
 
 | seg + corners | twohands | dark-content | still-desk | all 2704 |
@@ -268,7 +270,8 @@ below favour CornerNet-like corners.
 
 **Training on them**: sets < 600 of the three takes (2600 positive views) at sampling weight
 2 with the 5955 earlier views, 30% synthetic dark scene: `screen-d1` (from s1, val IoU 0.882),
-`screen-d2` (from v4, 0.865), `corners-d1` (from cs1, val_med 1.22 px). The coarse mask then
+`screen-d2` (from v4, 0.865), `corners-d1` (from cs1, val_med 1.22 px; `corner_eval.py`
+clean 1.23 / 1.84 px, fingers 1.56 / 2.34, dark scene 1.24 / 2.01, false 0 + 0). The coarse mask then
 covers the phone (median 0.93-0.97 of its outline at quarter size against 0.23-0.65 for v6),
 but `fit_quad` turns that 15 x 35 px blob into a quad in only 16 of 40 still-desk views. Hence
 `HybridScreenNet(blob_corners=True)`: CornerNet on the box of each coarse patch without a

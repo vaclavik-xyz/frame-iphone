@@ -42,6 +42,7 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
     rows = load_manifest(data_dirs)
     val = [r for r in rows if r['take'] in val_tails and r['i'] >= val_tails[r['take']]]
     rng = np.random.default_rng(seed)
+    drng = np.random.default_rng([seed, 1])   # the dark regimes' own stream: the old ones stay comparable
     pos_cases = []
     neg_crops = []
     neg_dark = []
@@ -55,7 +56,7 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
             sx0 = int(rng.integers(0, max(1, w - side)))
             sy0 = int(rng.integers(0, max(1, h - side)))
             neg_crops.append(extract_square_crop(img, sx0, sy0, side, CROP_SIZE))
-            dimg = augment_dark(img.copy(), None, rng, p_distract=1.0)
+            dimg = augment_dark(img.copy(), None, drng, p_distract=1.0)
             neg_dark.append(extract_square_crop(dimg, sx0, sy0, side, CROP_SIZE))
             continue
         q = canonical_quad(np.asarray(r['corners'], dtype=np.float32))
@@ -72,7 +73,7 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
         crop_fing = occlude_fingers(crop.copy(), gt_px, rng)
         crop_blur = apply_motion_blur(crop.copy(), rng)
         crop_ui = synth_screen_ui(crop.copy(), gt_px, rng)
-        dimg = augment_dark(img.copy(), q, rng, p_ui=1.0, p_distract=1.0, p_thumbs=0.5)
+        dimg = augment_dark(img.copy(), q, drng, p_ui=1.0, p_distract=1.0, p_thumbs=0.5)
         crop_dark = extract_square_crop(dimg, sx0, sy0, side, CROP_SIZE)
         pos_cases.append((crop, crop_fing, crop_blur, crop_ui, crop_dark, gt_norm, float(side)))
         # Also sample one background crop away from the phone
@@ -82,7 +83,7 @@ def build_val_cases(data_dirs: list[str], val_tails: dict[str, int], seed: int =
             ny0 = int(rng.integers(0, max(1, h - ns)))
             if nx0 + ns < x0 or nx0 > x1 or ny0 + ns < y0 or ny0 > y1:
                 neg_crops.append(extract_square_crop(img, nx0, ny0, ns, CROP_SIZE))
-                dimg = augment_dark(img.copy(), q, rng, p_ui=0.0, p_distract=1.0, p_thumbs=0.0)
+                dimg = augment_dark(img.copy(), q, drng, p_ui=0.0, p_distract=1.0, p_thumbs=0.0)
                 neg_dark.append(extract_square_crop(dimg, nx0, ny0, ns, CROP_SIZE))
                 break
     return pos_cases, neg_crops, neg_dark

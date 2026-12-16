@@ -124,7 +124,8 @@ def run(rec, a, net, tracker_kw):
                     errs.append(_quad_err(uv, lab['corners'][k]))
             row['err'] = float(np.mean(errs)) if errs else None
         rows.append(row)
-        if od and i in pick:
+        if od and (i in pick or (a.sheets_unlabelled and labels and lab is None and r.pose is not None
+                                 and i % a.sheets_unlabelled == 0)):
             _sheet(fs, r, tr, lab, os.path.join(od, 'set-%05d.jpg' % i))
     tr.close()
     tot = len(rows)
@@ -193,6 +194,8 @@ def main():
     ap.add_argument('--labels-dir')
     ap.add_argument('--sheets', type=int, default=0)
     ap.add_argument('--out')
+    ap.add_argument('--sheets-unlabelled', type=int, default=0, metavar='K',
+                    help='also a sheet for every K-th set posed without a label')
     ap.add_argument('--json')
     ap.add_argument('--hybrid', action='append', default=[], metavar='K=V',
                     help='HybridScreenNet option, e.g. corners_when_unlit=true')
