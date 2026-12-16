@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>cs</string>
+	<key>CFBundleDisplayName</key>
+	<string>FrameMotion</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_fipimu._udp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FrameMotion používá místní síť k nalezení brýlí Steam Frame a odesílání dat o pohybu telefonu.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>FrameMotion využívá polohu s nízkou přesností pouze k udržení odesílání pohybu na pozadí při používání jiných aplikací. Poloha se nikam neukládá ani neodesílá.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>FrameMotion využívá polohu s nízkou přesností pouze k udržení odesílání pohybu na pozadí při používání jiných aplikací. Poloha se nikam neukládá ani neodesílá.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>FrameMotion čte data ze snímačů pohybu telefonu a posílá je do brýlí Steam Frame pro přesné sledování polohy.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+</dict>
+</plist>
