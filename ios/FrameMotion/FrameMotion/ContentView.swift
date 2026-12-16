@@ -245,7 +245,7 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                         }
                     case .notFound:
-                        Text("Frame jsem v síti nenašel. Zadejte jeho adresu ručně.")
+                        Text("Nenalezen")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     case .permissionDenied:
@@ -262,16 +262,6 @@ struct ContentView: View {
 
             Spacer(minLength: 8)
 
-            if controller.discoveryState == .notFound && controller.discoveredFrames.isEmpty {
-                Button {
-                    controller.retryDiscovery()
-                } label: {
-                    Text("Hledat znovu")
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-            }
         }
     }
 
@@ -508,7 +498,7 @@ private struct StatusHeroModel {
                 showsSyntheticBadge: false,
                 heroMetric: nil,
                 title: "Aplikace nemá přístup k místní síti",
-                subtitle: "Aplikace nemá přístup k místní síti. Povolte ho v Nastavení → Soukromí → Místní síť.",
+                subtitle: "Povolte ho v Nastavení → Soukromí → Místní síť.",
                 secondaryActionTitle: "Otevřít Nastavení",
                 secondaryActionKind: .openSettings
             )
@@ -521,7 +511,7 @@ private struct StatusHeroModel {
                 showsSyntheticBadge: false,
                 heroMetric: nil,
                 title: "Aplikace nemá přístup ke snímačům pohybu",
-                subtitle: "Aplikace nemá přístup ke snímačům pohybu. Povolte ho v Nastavení → Soukromí → Pohyb a kondice.",
+                subtitle: "Povolte ho v Nastavení → Soukromí → Pohyb a kondice.",
                 secondaryActionTitle: "Otevřít Nastavení",
                 secondaryActionKind: .openSettings
             )
@@ -573,7 +563,7 @@ private struct StatusHeroModel {
                 showsSyntheticBadge: false,
                 heroMetric: nil,
                 title: "Frame jsem v síti nenašel",
-                subtitle: "Frame jsem v síti nenašel. Zadejte jeho adresu ručně.",
+                subtitle: "Ujistěte se, že jsou brýle zapnuté na stejné Wi-Fi, nebo zadejte jejich adresu ručně níže.",
                 secondaryActionTitle: "Hledat znovu",
                 secondaryActionKind: .retryDiscovery
             )
