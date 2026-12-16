@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from fip.fingers import (GRID, Cut, FingerCutout, FingerMask, MaskParams, apply_alpha, fuse, holes_to_alpha,
+from fip.fingers import (GRID, Cut, FingerCutout, FingerMask, MaskParams, apply_alpha, fuse, grid_score, holes_to_alpha,
                          picture_alpha, plane_maps, plane_points, plane_score, pull, shadow_on_plane, up_plus_y)
 from fip.pose import DEFAULT_SIZE, Pose
 from fip.source import CameraFrame, FrameSet
@@ -221,7 +221,7 @@ def test_finger_cutout_compute_and_thread():
                cv2.resize(w, None, fx=s, fy=s, interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0)
            for k in cams}
     fc = FingerCutout(None, cams, MaskParams(band=1.0, min_area=10.0, grow=0.0, feather=0.0), prob_fns=fns,
-                      max_side=4000)
+                      max_side=4000, kind='window')
     cut = fc.compute(fs, pose, DEFAULT_SIZE)
     i, j = _cell_of(at, pose)
     assert cut is not None and cut.alpha[i, j] == 0.0 and cut.alpha[5, 5] == 1.0
@@ -258,3 +258,52 @@ def test_finger_mask_drops_a_cut_out_too_large_for_fingers():
     s = np.ones((H, W), np.float32)
     s[:, :W // 4] = 0.0
     assert fm.update(1, s, ok, RECT)[:, :W // 4].max() == 0.0
+
+
+def test_grid_score_warps_the_view_onto_the_grid():
+    cam = head_cams()[1]
+    pose = phone_truth()
+    at = (0.02, 0.01)
+    img = (_render_blob(cam, pose, at, 0.006) * 200).astype(np.uint8)
+    got = grid_score(lambda crop: crop.astype(np.float32) / 200.0, img, cam, pose, DEFAULT_SIZE)
+    assert got is not None
+    score, valid = got
+    i, j = _cell_of(at, pose)
+    assert valid.all() and score.shape == (H, W)
+    assert score[i, j] < 0.2 and score[5, 5] > 0.9
+
+
+def test_finger_cutout_grid_kind():
+    cams = {c.name: c for c in head_cams()}
+    pose = phone_truth()
+    at = (-0.03, -0.005)
+    frames = {k: CameraFrame(k, (_render_blob(c, pose, at, 0.008) * 255).astype(np.uint8), 5, c, np.eye(4))
+              for k, c in cams.items()}
+    fns = {k: (lambda crop: crop.astype(np.float32) / 255.0) for k in cams}
+    fc = FingerCutout(None, cams, MaskParams(band=1.0, min_area=10.0, grow=0.0, feather=0.0), prob_fns=fns,
+                      kind='grid')
+    cut = fc.compute(FrameSet(5, frames), pose, DEFAULT_SIZE)
+    i, j = _cell_of(at, pose)
+    assert cut is not None and cut.alpha[i, j] == 0.0 and cut.alpha[5, 5] == 1.0
+    fc.close()
+
+
+def test_plane_maps_on_a_lattice_match_the_exact_projection():
+    for cam in head_cams():
+        for pose in (phone_truth(), Pose(phone_truth().R, phone_truth().t * 0.6, scale=0.9)):
+            ex = plane_maps(cam, pose, DEFAULT_SIZE, step=1)
+            ap = plane_maps(cam, pose, DEFAULT_SIZE, step=8)
+            err = np.hypot(ex[0] - ap[0], ex[1] - ap[1])
+            assert err.max() < 0.05, err.max()                       # px
+
+
+def test_strips_along_an_edge_are_dropped_fingers_kept():
+    p = MaskParams(band=4.0, min_area=40.0, grow=0.0, feather=0.0)
+    holes = np.zeros((H, W), bool)
+    holes[0:15, 30:200] = True                                       # 9 mm deep, 110 mm long along the +y edge
+    holes[50:96, 100:122] = True                                     # a finger from the -y edge, 30 mm deep
+    holes[80:96, 10:30] = True                                       # a fingertip just in: 10 mm deep, 13 mm wide
+    a = holes_to_alpha(holes, RECT, p)
+    assert (a[0:15, 30:200] == 1).all()
+    assert (a[50:96, 100:122] == 0).all()
+    assert (a[85:96, 12:28] == 0).all()

@@ -32,7 +32,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fip.fingers import GRID, FingerCutout, MaskParams, plane_maps, pull, shadow_on_plane  # noqa: E402
+from fip.fingers import GRID, FingerCutout, MaskParams, _strip, holes_to_alpha, plane_maps, pull, shadow_on_plane  # noqa: E402
 from fip.screen_net import ScreenNet  # noqa: E402
 from fip.sources.recording import RecordingSource  # noqa: E402
 from fip.sources.views import ViewsSource, is_views_dir  # noqa: E402
@@ -40,6 +40,42 @@ from fip.tracker import SIDE, PhoneTracker  # noqa: E402
 
 
 EYE_X = 0.0318      # the Frame's eyes in its head frame (getEyeToHeadTransform, 2026-12-16)
+
+
+def lit_truth(rect: np.ndarray, rect_m=(0.146, 0.070), band: int = 8, island=(18, 16), sat: float = 245.0,
+              dark: float = 200.0, min_cells: int = 95):
+    """Where a finger covers a saturated (lit white) screen: the pixels darker than dark
+    inside it, in blobs of at least min_cells (about 40 mm^2) that reach the band along the
+    outline (a finger comes in from the edge; dark content in the middle is not one), or
+    None when the view is not saturated (median under sat inside the band). Only for takes
+    showing a plain white page (inhand-desk, the flash page's white phases): icons and text
+    near the edge of a real app would count as fingers. Dark strips along an edge (the
+    tracked rectangle a few mm off the screen shows the bezel, fip.fingers._strip) are not
+    judged either. Returns (truth, excluded): the band along
+    the outline and the Dynamic Island's zone at both short ends (island = (cells from the
+    end, half height in cells)) are not judged."""
+    h, w = rect.shape
+    if np.median(rect[band:h - band, band:w - band]) < sat:
+        return None
+    excl = np.ones((h, w), bool)
+    excl[band:h - band, band:w - band] = False
+    excl[h // 2 - island[1]:h // 2 + island[1], :band + island[0]] = True
+    excl[h // 2 - island[1]:h // 2 + island[1], w - band - island[0]:] = True
+    t = cv2.morphologyEx((rect < dark).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    t &= ~excl
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(t.astype(np.uint8), connectivity=8)
+    near = np.zeros((h, w), bool)
+    near[band:band + 2] = near[h - band - 2:h - band] = True
+    near[:, band:band + 2] = near[:, w - band - 2:w - band] = True
+    reaches = np.bincount(lab[near], minlength=n) > 0
+    keep = np.zeros(n, bool)
+    keep[1:] = (stats[1:, cv2.CC_STAT_AREA] >= min_cells) & reaches[1:]
+    mm_x, mm_y = rect_m[0] * 1000 / w, rect_m[1] * 1000 / h
+    for c in np.nonzero(keep)[0]:
+        if _strip(stats[c], band, band, w, h, mm_x, mm_y, MaskParams()):
+            keep[c] = False
+            excl |= lab == c
+    return keep[lab], excl
 
 
 def make_net(seg, corners, **kw):
@@ -90,10 +126,12 @@ def main():
     ap.add_argument('--corners')
     ap.add_argument('--hybrid', action='append', default=[], metavar='K=V')
     ap.add_argument('--lit', action='store_true', help='the lit-quad detector as well (default: network alone, as live --no-lit)')
-    ap.add_argument('--mask-seg', help="segmentation network for the mask (default: --seg)")
+    ap.add_argument('--mask-seg', help="network for the mask (default: --seg)")
+    ap.add_argument('--mask-kind', choices=('window', 'grid'), default='grid',
+                    help="--mask-seg is a segmentation network on the camera's window, or the finger net on the grid")
     ap.add_argument('--from-set', type=int, default=0)
     ap.add_argument('--to-set', type=int)
-    ap.add_argument('--fuse', default='mean', choices=('mean', 'min', 'max'))
+    ap.add_argument('--fuse', default='min', choices=('mean', 'min', 'max'))
     ap.add_argument('--mask', action='append', default=[], metavar='K=V', help='MaskParams field, e.g. thresh=0.4')
     ap.add_argument('--max-side', type=int, default=384, help="the camera window's long side for the score, px")
     ap.add_argument('--sheets', type=int, default=24)
@@ -101,16 +139,21 @@ def main():
     ap.add_argument('--video', action='store_true', help='composite tiles of every posed set as an mp4 (15 fps)')
     ap.add_argument('--out')
     ap.add_argument('--json')
+    ap.add_argument('--lit-truth', action='store_true',
+                    help="score each camera's holes against lit_truth on saturated views")
     a = ap.parse_args()
     params = MaskParams(**{k: float(v) for k, v in (s.split('=', 1) for s in a.mask)})
     hyb = {k: json.loads(v) for k, v in (s.split('=', 1) for s in a.hybrid)}
     src = ViewsSource(a.rec) if is_views_dir(a.rec) else RecordingSource(a.rec)
     take = os.path.basename(a.rec.rstrip('/'))
     tr = PhoneTracker(src.cameras(), net=make_net(a.seg, a.corners, **hyb), lit=a.lit)
-    cut = FingerCutout(a.mask_seg or a.seg, tr.cams, params, a.fuse, a.max_side, lens=tr.masks, keep_scores=True)
+    cut = FingerCutout(a.mask_seg or a.seg, tr.cams, params, a.fuse, a.max_side, lens=tr.masks, keep_scores=True,
+                       kind=a.mask_kind)
     eyes = {'L': np.array([-EYE_X, 0.0, 0.0]), 'R': np.array([EYE_X, 0.0, 0.0])}
     stop = len(src) if a.to_set is None else min(len(src), a.to_set)
     rows, step_ms, mask_ms, par = [], [], [], []
+    lt = dict(views=0, with_finger=0, missed=0, false=0, tp=0, fp=0, fn=0, ious=[])
+    lt_params = MaskParams(**dict(vars(params), grow=0.0, feather=0.0))
     for i in range(a.from_set, stop):
         fs = src.read(i)
         if not fs.frames:
@@ -140,6 +183,21 @@ def main():
             rect[k] = rectified(f.image, tr.cams[k], r.pose, tr.size) if f is not None else np.zeros(GRID[::-1], np.uint8)
             got = c.scores.get(k)
             sc_by[k] = (np.where(got[1], got[0], 0.0) if got is not None else np.zeros(GRID[::-1])).astype(np.float16)
+            truth = lit_truth(rect[k], c.rect_m) if a.lit_truth and got is not None and got[1].all() else None
+            if truth is not None:
+                gt, excl = truth
+                pred = (holes_to_alpha(got[0] < params.thresh, c.rect_m, lt_params) < 0.5) & ~excl
+                lt['views'] += 1
+                lt['tp'] += int((pred & gt).sum())
+                lt['fp'] += int((pred & ~gt).sum())
+                lt['fn'] += int((~pred & gt).sum())
+                lt.setdefault('per_view', []).append((i, k, int(gt.sum()), int(pred.sum()), int((pred & gt).sum())))
+                if gt.any():
+                    lt['with_finger'] += 1
+                    lt['missed'] += int(not (pred & gt).any())
+                    lt['ious'].append(float((pred & gt).sum() / max((pred | gt).sum(), 1)))
+                elif pred.any():
+                    lt['false'] += 1
         rows.append(dict(i=i, kind=r.kind, alpha=c.alpha.astype(np.float16), hole=float(1.0 - c.alpha.mean()),
                          rect=rect, score=sc_by))
     tr.close()
@@ -157,6 +215,12 @@ def main():
         lr = [p[2] for p in par if p[0] == h]
         m['parallax_%dmm' % round(h * 1000)] = dict(eye_vs_cams_median=pct(e, 50), eye_vs_cams_p90=pct(e, 90),
                                                      left_vs_right_eye_median=pct(lr, 50))
+    if a.lit_truth:
+        ious = lt.pop('ious')
+        lt.update(iou_median=pct(ious, 50), iou_p10=pct(ious, 10),
+                  precision=lt['tp'] / max(lt['tp'] + lt['fp'], 1), recall=lt['tp'] / max(lt['tp'] + lt['fn'], 1))
+        m['lit_truth'] = lt
+    per_view = m.get('lit_truth', {}).pop('per_view', [])
     print(json.dumps(m))
     if a.out:
         os.makedirs(a.out, exist_ok=True)
@@ -186,7 +250,7 @@ def main():
             print(path)
     if a.json:
         with open(a.json, 'w') as f:
-            json.dump(dict(m, holes=[(r['i'], round(r['hole'], 4)) for r in rows]), f)
+            json.dump(dict(m, holes=[(r['i'], round(r['hole'], 4)) for r in rows], lit_truth_views=per_view), f)
 
 
 if __name__ == '__main__':

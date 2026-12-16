@@ -7,10 +7,11 @@ finger (docs/fingers.md).
 
 Per tracked set and side camera: the screen rectangle of the tracker's pose is sampled on
 a grid in the phone's own frame (``plane_maps``: every cell centre projected through the
-camera's fisheye model, as fip.identity.rectify does); a per-pixel score of "screen
-visible here" computed on the camera's window around the screen (the segmentation
-network's probability, or anything else of the image's size) is pulled onto that grid
-(``plane_score``); the two cameras are fused (``fuse``); ``FingerMask`` turns the fused
+camera's fisheye model, as fip.identity.rectify does); a score of "screen visible here"
+per cell comes either from the finger net run on the camera's view warped onto that grid
+(``grid_score``, ``GridNet``, tools/finger_train.py: the default) or from a modal
+segmentation network run on the camera's window around the screen and pulled onto the
+grid (``plane_score``); the two cameras are fused (``fuse``); ``FingerMask`` turns the fused
 score into an alpha mask (1: draw the overlay, 0: let the finger through) with light
 temporal smoothing and cleanup; ``picture_alpha`` resamples it onto the mirror picture as
 the overlay draws it (portrait or landscape, fip.display).
@@ -38,7 +39,7 @@ import numpy as np
 
 from .display import SCREEN_M
 
-GRID = (208, 96)            # (columns along +x, rows along y): about 0.7 mm a cell on the tracked rectangle
+GRID = (224, 96)            # (columns along +x, rows along y): about 0.65 mm a cell; multiples of 32 for GridNet
 
 
 def plane_points(pose, size, grid=GRID) -> np.ndarray:
@@ -52,14 +53,42 @@ def plane_points(pose, size, grid=GRID) -> np.ndarray:
     return np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], axis=1) @ np.asarray(pose.R).T + np.asarray(pose.t)
 
 
-def plane_maps(cam, pose, size, grid=GRID) -> Optional[tuple[np.ndarray, np.ndarray]]:
+def _lerp_matrix(n: int, m: int) -> np.ndarray:
+    """(n, m) linear interpolation from m samples spread over 0..n-1 (both ends included)."""
+    pos = np.arange(n) * (m - 1) / max(n - 1, 1)
+    i0 = np.minimum(pos.astype(int), m - 2)
+    f = pos - i0
+    A = np.zeros((n, m))
+    A[np.arange(n), i0] = 1 - f
+    A[np.arange(n), i0 + 1] = f
+    return A
+
+
+def plane_maps(cam, pose, size, grid=GRID, step: int = 8) -> Optional[tuple[np.ndarray, np.ndarray]]:
     """Camera pixel coordinates (mapx, mapy, float32, H x W) of the grid's cells, or None
-    when part of the rectangle is not in front of the camera."""
+    when part of the rectangle is not in front of the camera. step > 1: the fisheye
+    projection is done on a lattice of about every step-th cell (ends included) and
+    interpolated bilinearly in between (a 20 x cheaper projection; the projection is smooth
+    over the screen, tests/test_fingers.py bounds the difference)."""
     W, H = grid
-    uv, depth = cam.project(plane_points(pose, size, grid))
+    if step <= 1:
+        uv, depth = cam.project(plane_points(pose, size, grid))
+        if (depth <= 0.05).any():
+            return None
+        return uv[:, 0].reshape(H, W).astype(np.float32), uv[:, 1].reshape(H, W).astype(np.float32)
+    nx, ny = max(2, -(-(W - 1) // step) + 1), max(2, -(-(H - 1) // step) + 1)
+    L, S = size[0] * pose.scale, size[1] * pose.scale
+    js = np.linspace(0, W - 1, nx)
+    is_ = np.linspace(0, H - 1, ny)
+    X, Y = np.meshgrid((js + 0.5) / W * L - L / 2, S / 2 - (is_ + 0.5) / H * S)
+    pts = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], axis=1) @ np.asarray(pose.R).T + np.asarray(pose.t)
+    uv, depth = cam.project(pts)
     if (depth <= 0.05).any():
         return None
-    return uv[:, 0].reshape(H, W).astype(np.float32), uv[:, 1].reshape(H, W).astype(np.float32)
+    Ay, Ax = _lerp_matrix(H, ny), _lerp_matrix(W, nx)
+    mx = Ay @ uv[:, 0].reshape(ny, nx) @ Ax.T
+    my = Ay @ uv[:, 1].reshape(ny, nx) @ Ax.T
+    return mx.astype(np.float32), my.astype(np.float32)
 
 
 def window_of(mapx: np.ndarray, mapy: np.ndarray, shape, pad: int = 16) -> Optional[tuple[int, int, int, int]]:
@@ -79,13 +108,15 @@ def pull(score: np.ndarray, mapx: np.ndarray, mapy: np.ndarray, x0: float = 0.0,
          scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
     """score sampled at the cells: score is an image window whose pixel (0, 0) is image
     pixel (x0, y0), resized by scale (cv2.resize convention: pixel centres map as
-    (x + 0.5) * scale - 0.5). Returns (values float32, valid bool) on the grid; cells
-    outside the window are not valid."""
+    (x + 0.5) * scale - 0.5). Returns (values, valid bool) on the grid, values uint8 for a
+    uint8 score (a camera image) and float32 otherwise; cells outside the window are not
+    valid."""
     mx = ((mapx - x0 + 0.5) * scale - 0.5).astype(np.float32)
     my = ((mapy - y0 + 0.5) * scale - 0.5).astype(np.float32)
     h, w = score.shape[:2]
     valid = (mx >= 0) & (my >= 0) & (mx <= w - 1) & (my <= h - 1)
-    v = cv2.remap(score.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    src = score if score.dtype in (np.uint8, np.float32) else score.astype(np.float32)
+    v = cv2.remap(src, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     return v, valid
 
 
@@ -117,6 +148,39 @@ def plane_score(prob_fn: Callable[[np.ndarray, float], np.ndarray], img: np.ndar
     return v, valid
 
 
+def grid_score(score_fn: Callable[[np.ndarray], np.ndarray], img: np.ndarray, cam, pose, size, grid=GRID,
+               lens: Optional[np.ndarray] = None):
+    """The camera's view of the rectangle warped onto the grid (uint8), and score_fn of it
+    (e.g. GridNet.screen: the screen score per cell). lens as in plane_score. Returns
+    (score, valid) or None."""
+    maps = plane_maps(cam, pose, size, grid)
+    if maps is None:
+        return None
+    mapx, mapy = maps
+    crop, valid = pull(img, mapx, mapy)
+    if not valid.any():
+        return None
+    if lens is not None:
+        lf = lens if lens.dtype == np.float32 else (lens > 0).astype(np.float32)
+        lv, _ = pull(lf, mapx, mapy)
+        valid &= lv > 0.5
+    return score_fn(crop), valid
+
+
+class GridNet:
+    """The finger net on the screen grid (tools/finger_train.py), through OpenCV's DNN: one
+    camera's view warped to GRID in, per cell the score that the screen is seen there out."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.net = cv2.dnn.readNetFromONNX(path)
+
+    def screen(self, crop: np.ndarray) -> np.ndarray:
+        self.net.setInput(crop.astype(np.float32)[None, None] / 255.0 - 0.5)
+        logit = self.net.forward()[0, 0]
+        return (1.0 / (1.0 + np.exp(logit))).astype(np.float32)        # 1 - P(finger)
+
+
 def fuse(scores: Sequence[tuple[np.ndarray, np.ndarray]], mode: str = 'mean') -> tuple[np.ndarray, np.ndarray]:
     """Fused screen score over the cameras' (score, valid) pairs: 'mean', 'min' (a cell is
     covered when either camera sees it covered: the union of the holes) or 'max' (both:
@@ -143,13 +207,15 @@ def fuse(scores: Sequence[tuple[np.ndarray, np.ndarray]], mode: str = 'mean') ->
 @dataclass
 class MaskParams:
     thresh: float = 0.5        # a cell is covered when its (smoothed) screen score is below this
-    band: float = 4.0          # mm along the rectangle's outline where a hole alone doesn't count
+    band: float = 5.0          # mm along the rectangle's outline where a hole alone doesn't count
     min_area: float = 40.0     # mm^2: smaller holes are dropped (glare, specks)
     grow: float = 2.0          # mm added around each hole (eye-camera parallax, lag)
     feather: float = 1.0       # mm: Gaussian sigma of the hole's soft edge
     ema: float = 0.6           # weight of the newest score (1: no smoothing)
     reset_s: float = 0.25      # a gap this long between updates starts the smoothing afresh
     max_hole: float = 0.35     # a cut-out covering more of the rectangle is not drawn (a pose off the phone)
+    strip_depth: float = 10.0  # mm: a hole along an edge, less deep than this from it and
+    strip_len: float = 30.0    # mm: longer than this along it, is a strip, not a finger (0: off)
 
 
 class FingerMask:
@@ -157,6 +223,7 @@ class FingerMask:
     scores, with an exponential average over time and cleanup:
 
     - a hole is the cells whose score is below thresh;
+    - holes lying along an edge, shallow and long (_strip), are dropped;
     - holes are judged by their part inside the rectangle shrunk by band (the outline is a
       few px off: a thin false rim along it): parts smaller than min_area are dropped; a
       kept part takes back the band cells of its hole within band (and a cell) of it (a
@@ -190,6 +257,25 @@ class FingerMask:
         return alpha
 
 
+def _strip(st, bx: int, by: int, W: int, H: int, mm_x: float, mm_y: float, p: MaskParams) -> bool:
+    """Does a hole's inside part (its stats row) lie along an edge: touching the band there,
+    shallower than strip_depth from it and longer than strip_len along it? The tracked
+    rectangle a few mm off the screen in one camera shows the bezel or what is behind as
+    such a strip (docs/fingers.md); a finger comes in deeper than it is wide along the edge,
+    or is at least strip_depth deep."""
+    x, y, w, h = (int(v) for v in st[:4])
+    sides = []
+    if y <= by + 1:
+        sides.append(((y + h - by) * mm_y, w * mm_x))
+    if y + h >= H - by - 1:
+        sides.append(((H - by - y) * mm_y, w * mm_x))
+    if x <= bx + 1:
+        sides.append(((x + w - bx) * mm_x, h * mm_y))
+    if x + w >= W - bx - 1:
+        sides.append(((W - bx - x) * mm_x, h * mm_y))
+    return any(depth < p.strip_depth and length > p.strip_len for depth, length in sides)
+
+
 def holes_to_alpha(holes: np.ndarray, rect_m, p: MaskParams, grid=GRID) -> np.ndarray:
     """Cleanup of a boolean hole grid (see FingerMask) into alpha (1 draw, 0 hole)."""
     W, H = grid
@@ -205,6 +291,9 @@ def holes_to_alpha(holes: np.ndarray, rect_m, p: MaskParams, grid=GRID) -> np.nd
     keep = np.zeros(n, bool)
     if n > 1:
         keep[1:] = stats[1:, cv2.CC_STAT_AREA] * cell_mm2 >= p.min_area
+        if p.strip_len > 0:
+            for c in np.nonzero(keep)[0]:
+                keep[c] = not _strip(stats[c], bx, by, W, H, mm_x, mm_y, p)
     m = keep[lab]
     if m.any() and (bx > 0 or by > 0):
         reach = cv2.dilate(m.astype(np.uint8), cv2.getStructuringElement(
@@ -304,18 +393,26 @@ class Cut:
 class FingerCutout:
     """Finger cut-outs from the tracker's poses (fip.live --finger-cutout).
 
+    kind 'window': model is a (modal) segmentation network run on each camera's window
+    around the screen, its probability pulled onto the grid (plane_score); 'grid': model is
+    the finger net (GridNet) run on each camera's view warped onto the grid (grid_score).
     compute(): one set, synchronously (tools/finger_mask.py). start()/submit()/latest(): a
     worker thread that takes the newest submitted (set, pose) and drops older ones, so the
-    tracker never waits for it. prob_fns (cam -> fn(window, scale) -> score) replace the
-    network, for tests."""
+    tracker never waits for it. prob_fns (cam -> fn(window, scale) -> score, or for 'grid'
+    fn(crop) -> score) replace the network, for tests."""
 
-    def __init__(self, model: Optional[str], cams: dict, params: MaskParams = MaskParams(), fuse_mode: str = 'mean',
+    def __init__(self, model: Optional[str], cams: dict, params: MaskParams = MaskParams(), fuse_mode: str = 'min',
                  max_side: int = 384, lens: Optional[dict] = None, prob_fns: Optional[dict] = None,
-                 grid=GRID, keep_scores: bool = False, parallel: bool = True):
-        self.cams = cams
+                 grid=GRID, keep_scores: bool = False, parallel: bool = True, kind: str = 'grid'):
+        if kind not in ('window', 'grid'):
+            raise ValueError(f"kind must be 'window' or 'grid', got {kind!r}")
+        self.cams, self.kind = cams, kind
         if prob_fns is None:
-            from .screen_net import ScreenNet
-            prob_fns = {k: ScreenNet(model).prob for k in cams}
+            if kind == 'grid':
+                prob_fns = {k: GridNet(model).screen for k in cams}
+            else:
+                from .screen_net import ScreenNet
+                prob_fns = {k: ScreenNet(model).prob for k in cams}
         self.prob_fns = prob_fns
         self.lens = {k: (v > 0).astype(np.float32) for k, v in (lens or {}).items()}
         # the cameras in parallel: the network's forward pass is most of the cost (about 4 ms
@@ -338,6 +435,8 @@ class FingerCutout:
             f, fn = fs.frames.get(k), self.prob_fns.get(k)
             if f is None or fn is None:
                 return k, None
+            if self.kind == 'grid':
+                return k, grid_score(fn, f.image, self.cams[k], pose, size, self.grid, lens=self.lens.get(k))
             return k, plane_score(fn, f.image, self.cams[k], pose, size, self.grid, max_side=self.max_side,
                                   lens=self.lens.get(k))
 
