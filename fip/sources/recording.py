@@ -112,12 +112,13 @@ class RecordingSource:
         mp = os.path.join(d, 'mirror.bin')
         self.mirror: Optional[MirrorLog] = MirrorLog(mp) if os.path.exists(mp) else None
 
-    def mirror_at(self, t_ns: int, latency_ns: int = 0):
+    def mirror_at(self, t_ns: int, latency_ns: int = 0, max_age_ns: Optional[int] = None):
         """(mirror t_ns, grey) the phone showed at t_ns (a set's t_ns): the newest mirror
         frame received by t_ns + latency_ns, latency_ns being AirPlay's delay from the
-        phone's screen to the recorder (estimated per take, tools/mirror_labels.py). None
-        without a mirror or frame."""
-        return None if self.mirror is None else self.mirror.at(t_ns + latency_ns)
+        phone's screen to the recorder (estimated per take, tools/mirror_labels.py), however
+        old unless max_age_ns (a still picture sends no frames). None without a mirror or
+        frame."""
+        return None if self.mirror is None else self.mirror.at(t_ns + latency_ns, max_age_ns)
 
     def mirror_nearest(self, t_ns: int, latency_ns: int = 0):
         """(mirror t_ns, grey) of the mirror frame received nearest t_ns + latency_ns."""

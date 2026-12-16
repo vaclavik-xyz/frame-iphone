@@ -25,6 +25,8 @@ def test_roundtrip_and_lookup(tmp_path):
     assert m.at(99) is None
     assert m.at(200)[0] == 200 and m.at(299)[0] == 200
     assert m.at(10_000, max_age_ns=1000) is None
+    # a still picture sends no frames: by default the last one stays shown however old
+    assert m.at(300 + 5_000_000_000)[0] == 300
     # nearest: closest in time
     assert m.nearest(240)[0] == 200 and m.nearest(260)[0] == 300 and m.nearest(0)[0] == 100
 
@@ -57,6 +59,8 @@ def test_recording_source_mirror(tmp_path):
     assert src.mirror_at(fs.t_ns)[0] == 1_150                  # shown at the set's time
     assert src.mirror_at(fs.t_ns, latency_ns=60)[0] == 1_250   # arrives 60 ns later
     assert src.mirror_nearest(fs.t_ns + 40)[0] == 1_250
+    assert src.mirror_at(fs.t_ns + 10_000_000_000)[0] == 1_350           # still screen: last frame
+    assert src.mirror_at(fs.t_ns + 10_000_000_000, max_age_ns=1_000) is None
     d2 = tmp_path / 'nomirror'
     d2.mkdir()
     src2 = RecordingSource(str(d2), cams=make_recording(str(d2), with_mirror=False))

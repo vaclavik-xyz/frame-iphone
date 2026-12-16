@@ -89,11 +89,12 @@ class MirrorLog:
             return len(self) - 1
         return k if self.t[k] - t_ns < t_ns - self.t[k - 1] else k - 1
 
-    def at(self, t_ns: int, max_age_ns: int = 2_000_000_000) -> Optional[tuple[int, np.ndarray]]:
-        """(t_ns of the frame, grey image) shown at t_ns: the newest received at or before it,
-        unless older than max_age_ns (the stream had stopped)."""
+    def at(self, t_ns: int, max_age_ns: Optional[int] = None) -> Optional[tuple[int, np.ndarray]]:
+        """(t_ns of the frame, grey image) shown at t_ns: the newest received at or before it.
+        A still picture brings no new frames, so by default a frame stays shown however old
+        it is; max_age_ns limits that (e.g. when the stream is known to have stopped)."""
         k = self.index_at(t_ns)
-        if k is None or t_ns - self.t[k] > max_age_ns:
+        if k is None or (max_age_ns is not None and t_ns - self.t[k] > max_age_ns):
             return None
         return int(self.t[k]), self.image(k)
 
