@@ -220,7 +220,7 @@ class Live:
                     self.cutout.close()
                 params = MaskParams(**dict(_filter_kv(kv) for kv in getattr(self.a, 'finger', None) or []))
                 self.cutout = FingerCutout(self.a.finger_cutout, tracker.cams, params, self.a.finger_fuse,
-                                           lens=tracker.masks)
+                                           lens=tracker.masks, kind=self.a.finger_kind)
                 self.cutout.start()
             for fs in src.sets():
                 if self.stop:
@@ -516,12 +516,15 @@ def _arg_parser() -> argparse.ArgumentParser:
                          '--hybrid corners_when_unlit=true (dark mode, docs/network.md)')
     ap.add_argument('--no-lit', action='store_true', help='with --net: the network alone, without the lit-quad detector')
     ap.add_argument('--finger-cutout', metavar='MODEL',
-                    help='make the overlay transparent where fingers cover the screen, from this segmentation '
-                         'network (a modal one, e.g. models/screen-f1.onnx; docs/fingers.md). Off by default')
+                    help='make the overlay transparent where fingers cover the screen, from this network '
+                         '(e.g. models/fingers-g2-w8.onnx; docs/fingers.md). Off by default')
     ap.add_argument('--finger', action='append', metavar='K=V',
                     help='with --finger-cutout: fip.fingers.MaskParams field, e.g. --finger thresh=0.4')
-    ap.add_argument('--finger-fuse', choices=('mean', 'min', 'max'), default='mean',
-                    help="with --finger-cutout: how the two cameras' masks combine")
+    ap.add_argument('--finger-kind', choices=('window', 'grid'), default='grid',
+                    help="with --finger-cutout: MODEL is the finger net on the screen grid (models/fingers-g2-w8.onnx) "
+                         "or a modal segmentation network on the camera's window (screen-f2)")
+    ap.add_argument('--finger-fuse', choices=('mean', 'min', 'max'), default='min',
+                    help="with --finger-cutout: how the two cameras' masks combine (min: a finger either sees)")
     ap.add_argument('--finger-every', type=int, default=1, help='with --finger-cutout: every n-th posed set')
     ap.add_argument('--finger-stale', type=float, default=0.3,
                     help='with --finger-cutout: a cut-out older than this (s) is not drawn')
