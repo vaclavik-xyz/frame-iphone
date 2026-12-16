@@ -1,0 +1,90 @@
+{
+  "model": "screen-d2.onnx",
+  "version": "screen-d2-dark",
+  "note": "272k U-Net fine-tuned on NVIDIA GB10 from screen-v4 (screen.pt) on the 5955 earlier views plus 2600 pseudo-labelled views of the three 2026-12-15 dark-mode takes, sets < 600 (tools/dark_labels.py: CornerNet sliding-window proposals, stereo rms <= 3 mrad, scale 0.85-1.0, temporal support; bench/labels-dark/; tools/views_manifest.py drops 42 outlier sets), sampled at weight 2, 30% synthetic dark-mode scene (tools/dark_synth.py), 40 epochs, lr 1e-3, 360-deg rotation; val IoU 0.865. Lives on GB10 ~/fip-dark/models.",
+  "trained_on": [
+    {
+      "take": "20261212-171516-01-nophone"
+    },
+    {
+      "take": "20261212-172651-01-light-auto-near"
+    },
+    {
+      "take": "20261212-172720-02-light-auto-far"
+    },
+    {
+      "take": "20261212-172750-03-light-max-near"
+    },
+    {
+      "take": "20261212-172819-04-light-max-far"
+    },
+    {
+      "take": "20261212-172848-05-use-thumb"
+    },
+    {
+      "take": "20261212-172923-06-landscape"
+    },
+    {
+      "take": "20261212-172952-07-away"
+    },
+    {
+      "take": "20261212-174455-still-headstill"
+    },
+    {
+      "take": "20261212-174531-still-headmove"
+    },
+    {
+      "take": "20261213-161537-inhand-desk",
+      "to_set": 299
+    },
+    {
+      "take": "20261213-181118-inhand-content"
+    },
+    {
+      "take": "20261213-181222-desk-pickup"
+    },
+    {
+      "take": "20261213-212306-flash",
+      "to_set": 1099
+    },
+    {
+      "take": "20261213-231441-20261213-2314-base-flash-hand"
+    },
+    {
+      "take": "20261213-231756-20261213-2314-base-flash-thumb"
+    },
+    {
+      "take": "20261213-231900-20261213-2314-base-flash-landscape"
+    },
+    {
+      "take": "20261213-232003-20261213-2314-base-flash-desk"
+    },
+    {
+      "take": "20261214-012148-20261214-0118-base-flash-hand"
+    },
+    {
+      "take": "20261214-012305-20261214-0118-base-flash-thumb"
+    },
+    {
+      "take": "20261214-012409-20261214-0118-base-flash-landscape"
+    },
+    {
+      "take": "20261214-012506-20261214-0118-base-flash-desk"
+    },
+    {
+      "take": "20261214-013245-20261214-013136-touch-flash-thumb"
+    },
+    {
+      "take": "20261215-011622-twohands-light",
+      "to_set": 599
+    },
+    {
+      "take": "20261215-011807-dark-content",
+      "to_set": 599
+    },
+    {
+      "take": "20261215-011908-still-desk-type",
+      "to_set": 599
+    }
+  ]
+}

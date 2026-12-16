@@ -222,3 +222,86 @@ sets, 2777 vs 2451, but real-content 24.3% vs 19.3% miss and +10 ms), and with v
 false poses on the no-phone takes (score 192). The lever is training data of this scene:
 a dark-mode phone over dark-text screens, two hands, and no-phone negatives with the
 laptop and monitors showing dark text.
+
+### Training for the dark-mode scene (2026-12-15/16)
+
+**Synthetic data alone does not do it.** `tools/dark_synth.py` paints dark-mode content
+(white text on black, keyboards, video blocks) on the phone's display in labelled views,
+pastes dark-text laptop/monitor screens behind it (the phone stays in front) and adds two
+thumbs; on phone-free views the pasted screens are hard negatives. Fine-tuned on GB10 at
+50% of views (`nn_train.py --dark-synth`, `corner_train.py --dark-synth`, `--init` from the
+current models): `screen-s1` (from v6, val IoU 0.886), `screen-s2` (from v4, 0.875),
+`corners-s1` (from v7-peaks-large, val_med 1.20 px). Offline (`tools/corner_eval.py`, its new
+`dark_scene` regime) corners-s1 beats v7-large everywhere (dark scene 1.19 / 1.88 px, 100%,
+against 2.63 / 5.61 px, 94%; no false positives in 236 + 236 negatives), but replayed on
+the Frame (`tools/dark_eval.py`, all sets, network alone, cascade) nothing poses:
+
+| seg + corners | twohands | dark-content | still-desk | all 2704 |
+|---|---|---|---|---|
+| v4 + v7-large | 31 | 0 | 0 | 31 |
+| v6 + v7-large | 67 | 0 | 0 | 67 |
+| s1 / s2 + v7-large | 38 / 49 | 0 | 0 | 38 / 49 |
+| v4 / s1 / s2 + corners-s1 | 42 / 45 / 37 | 0 | 0 | 42 / 45 / 37 |
+
+Bench (`bench/takes.json`, Kalman, `lit=false live.hold=0.8`) with v4 + corners-s1: 18.08
+against 17.65 (false 0/7200, shake p90 1.28 mm, flips 0, posed 2511 vs 2451; inhand-desk
+17.4% vs 16.2% miss, the rest within 0.4 points).
+
+**Why**: looked at full size, the dark phone's text lines and the laptop's look alike, and
+every segmentation model's probability is about 0 on the phone (no proposal, so nothing
+downstream runs). CornerNet given a box around the phone finds it (corners-s1: presence
+0.96 / 0.54, stereo rms 2.1 mrad, scale 0.87, 29 cm; the quads on the phone).
+
+**Pseudo-labels** (`tools/dark_labels.py`, on GB10 from JPEG copies of the side views,
+`tools/views_export.py` + `fip/sources/views.py`): CornerNet corners-s1 over a grid of
+240/340/480 px windows (GPU, batched) plus the segmentation quads; a stereo pose counts
+when rms <= 3 mrad, scale 0.85-1.0 and two sets within 0.25 s agree (2 cm, 12 deg); then
+propagated from those anchors with CornerNet in the predicted window, and interpolated.
+twohands 641 anchors + 77 interpolated of 901 sets, dark-content 503 + 24, still-desk
+898 + 4 (scale 0.896-0.908). Sheets of 64 random labels (`tools/views_check.py`) all lie on
+the phone, a few propagated ones a few px off; `tools/views_manifest.py` drops sets more
+than 15 mm from their neighbours' midpoint (42 sets, e.g. still-desk 190 slid along the
+phone). Where the old tracker posed (v6 + v7, twohands), its outline is 1.53 / 2.23 px
+(median / p90) from the label. In the repo: `bench/labels-dark/`, `bench/takes-dark.json`
+(sets >= 600 held out). Caveat: the corners are CornerNet corners-s1's, so the error columns
+below favour CornerNet-like corners.
+
+**Training on them**: sets < 600 of the three takes (2600 positive views) at sampling weight
+2 with the 5955 earlier views, 30% synthetic dark scene: `screen-d1` (from s1, val IoU 0.882),
+`screen-d2` (from v4, 0.865), `corners-d1` (from cs1, val_med 1.22 px). The coarse mask then
+covers the phone (median 0.93-0.97 of its outline at quarter size against 0.23-0.65 for v6),
+but `fit_quad` turns that 15 x 35 px blob into a quad in only 16 of 40 still-desk views. Hence
+`HybridScreenNet(blob_corners=True)`: CornerNet on the box of each coarse patch without a
+candidate (its quad kept when confident and centred in the patch). With it and
+`corners_when_unlit` (CornerNet corners for unlit mask quads, whose outline corners don't fit
+stereo), held-out sets >= 600 replayed on GB10 from the JPEG views (`dark_eval.py`, whole
+tracker; step times are GB10's, not the Frame's; the same replay of v6 + v7 posed 66 of the
+Frame's 67 on twohands):
+
+| seg + corners, flags | posed of 904 | stereo | label error twohands / dark / still (px, median) | noise p90 (mm) | flips |
+|---|---|---|---|---|---|
+| v4 / v6 + v7-large, s1 + cs1 (any flags) | 0 | 0% | - | - | 0 |
+| d1 + cs1, no flags | 0 | 0% | - | - | 0 |
+| d1 + cs1, blob | 693 (77%) | 37% | 4.1 / 3.4 / 2.9 | 12-37 | 0 |
+| d1 + d1, blob | 862 (95%) | 61% | 2.8 / 3.7 / 2.8 | 10-31 | 0 |
+| d2 + d1, blob | 889 (98%) | 71% | 2.8 / 3.6 / 2.9 | 5-36 | 0 |
+| d1 + cs1, blob + unlit | 748 (83%) | 52% | 3.9 / 3.2 / 2.1 | 12-23 | 0 |
+| **d1 + d1, blob + unlit** | **904 (100%)** | **93%** | **2.8 / 3.6 / 1.8** | **7-10** | 1 |
+| **d2 + d1, blob + unlit** | **904 (100%)** | **92%** | **2.7 / 3.6 / 1.9** | **5-11** | 0 |
+
+No posed set > 20 px from its label; the 82 dark-content sets posed without a label
+(sheets checked) are on the phone. Not yet measured (needs the Frame): the bench on
+`bench/takes.json`. Offline proxies on the old held-out views (inhand-desk >= 300, flash
+>= 1100, whole-image HybridScreenNet):
+
+| seg + corners, flags | inhand-desk found / corner err / extra | flash found / err | candidates on 52 views of the 2026-12-12 no-phone take |
+|---|---|---|---|
+| v4 + v7-large, none | 189/198, 1.24 px, 0 | 46/48, 1.26 px | 0 |
+| v4 + v7-large, blob + unlit | 198/198, 1.20 px, 0 | 48/48, 1.28 px | 0 |
+| d1 + d1, blob + unlit | 197/198, 1.16 px, 1 | 47/48, 1.70 px | 14 |
+| d2 + d1, blob + unlit | 187/198, 1.14 px, 22 | 48/48, 1.46 px | 12 |
+
+The candidates in the no-phone views are a bright, nearly square object in the hand (seen
+by d1/d2 with the flags or without); whether stereo's scale gate keeps them from posing is
+what the bench's false count (hard requirement 0/7200) will tell. Model files:
+`screen-{s1,s2,d1,d2}.onnx`, `corners-{s1,d1}.onnx` (+ `.pt`) on GB10 in `~/fip-dark/models`.
