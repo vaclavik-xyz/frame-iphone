@@ -65,3 +65,14 @@ def test_live_filter_class_option():
     from fip.live import _arg_parser
     assert _arg_parser().parse_args([]).filter_class == 'kalman'
     assert _arg_parser().parse_args(['--filter-class', 'kalman']).filter_class == 'kalman'
+
+
+def test_live_hybrid_options_parse_as_json_values():
+    """fip.live --hybrid passes HybridScreenNet options (dark mode) the way tools/bench.py does."""
+    from fip.corner_net import HybridScreenNet
+    from fip.live import _arg_parser, _hybrid_kv
+    a = _arg_parser().parse_args(['--hybrid', 'blob_corners=true', '--hybrid', 'corners_when_unlit=true'])
+    kw = dict(_hybrid_kv(kv) for kv in a.hybrid)
+    assert kw == {'blob_corners': True, 'corners_when_unlit': True}
+    import inspect
+    assert set(kw) <= set(inspect.signature(HybridScreenNet).parameters)

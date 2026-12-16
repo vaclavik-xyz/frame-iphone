@@ -198,7 +198,8 @@ class Live:
             if self.a.net:
                 if getattr(self.a, 'corners', None):
                     from .corner_net import HybridScreenNet
-                    net = HybridScreenNet(self.a.net, self.a.corners)
+                    net = HybridScreenNet(self.a.net, self.a.corners,
+                                          **dict(_hybrid_kv(kv) for kv in getattr(self.a, 'hybrid', None) or []))
                 else:
                     from .screen_net import ScreenNet
                     net = ScreenNet(self.a.net)
@@ -415,6 +416,12 @@ def _filter_kv(kv: str) -> tuple[str, float]:
     return k.strip(), float(v)
 
 
+def _hybrid_kv(kv: str) -> tuple[str, object]:
+    """'blob_corners=true' -> ('blob_corners', True): a JSON value, as tools/bench.py --hybrid."""
+    k, _, v = kv.partition('=')
+    return k.strip(), json.loads(v)
+
+
 def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument('--filter', action='append', metavar='K=V',
@@ -442,6 +449,9 @@ def _arg_parser() -> argparse.ArgumentParser:
     ap.add_argument('--head-log', help='every head pose (250 Hz) as poses.jsonl, to refit --time-shift offline')
     ap.add_argument('--net', help='also the screen network (ONNX model), docs/network.md')
     ap.add_argument('--corners', help='optional CornerNet ONNX model for direct 4-corner refinement')
+    ap.add_argument('--hybrid', action='append', metavar='K=V',
+                    help='with --corners: HybridScreenNet option, e.g. --hybrid blob_corners=true '
+                         '--hybrid corners_when_unlit=true (dark mode, docs/network.md)')
     ap.add_argument('--no-lit', action='store_true', help='with --net: the network alone, without the lit-quad detector')
     ap.add_argument('--time-shift', type=float, default=0.0,
                     help="added to the cameras' capture times before the head pose is looked up (ms)")
