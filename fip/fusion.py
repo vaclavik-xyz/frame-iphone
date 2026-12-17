@@ -14,7 +14,8 @@ accelerometer bias ba (m/s^2, physical sign), both in the device frame. The erro
 - **Correction** by each camera pose: its rotation (world_from_screen, turned into
   world_from_device by the fixed screen_from_device) and position, with the same
   anisotropic noise as KalmanPoseFilter (in-plane, depth, tilt, spin; x mono_scale for a
-  mono pose). That corrects orientation, position, velocity and both biases.
+  mono pose), times ``still_scale`` while the IMU says the phone is still
+  (``_motion_scale``). That corrects orientation, position, velocity and both biases.
 - **Late measurements**: a camera pose is ready 50-100 ms after its capture time (the logs
   in docs/imu.md). The filter keeps its posterior at the last camera time (the anchor);
   a new pose is fused there after propagating through the IMU samples between the two
@@ -123,6 +124,7 @@ class ImuPoseFilter:
                  spin_sigma=0.5, mono_scale=2.0, gyro_noise=0.002, gyro_bias_walk=2e-4, acc_noise=0.03,
                  acc_bias_walk=0.001, acc_bias0=0.05, gyro_bias0=1.0, vel0=0.5, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
                  reset_after=0.5, max_rejects=5, blend=0.1, head_blend=0.1, switch_s=0.15,
+                 still_scale=8.0, still_dps=6.0, move_dps=40.0, still_g=0.03, move_g=0.15, motion_s=0.25,
                  screen_from_device=None):
         self.imu = imu
         self.camera = camera if camera is not None else KalmanPoseFilter()
@@ -137,6 +139,9 @@ class ImuPoseFilter:
         self.imu_timeout, self.max_ahead = float(imu_timeout), float(max_ahead)
         self.reset_after, self.max_rejects = float(reset_after), int(max_rejects)
         self.blend, self.head_blend, self.switch_s = float(blend), float(head_blend), float(switch_s)
+        self.still_scale, self.motion_s = float(still_scale), float(motion_s)
+        self.still_dps, self.move_dps = float(still_dps), float(move_dps)
+        self.still_g, self.move_g = float(still_g), float(move_g)
         self.S = F.SCREEN_FROM_DEVICE if screen_from_device is None else np.asarray(screen_from_device, float)
         self.bg = np.zeros(3)                     # biases survive a restart
         self.ba = np.zeros(3)
@@ -164,7 +169,7 @@ class ImuPoseFilter:
         self.stats['updates'] += 1
         Rm = F.world_device(M[:3, :3], self.S)
         pm = M[:3, 3]
-        k = self.mono_scale if kind == 'mono' else 1.0
+        k = (self.mono_scale if kind == 'mono' else 1.0) * self._motion_scale(t)
         cov_p = _screen_cov(M[:3, :3], k * self.pos_sigma, k * self.depth_sigma)
         cov_r = _screen_cov(M[:3, :3], k * self.tilt_sigma, k * self.spin_sigma)
         ts, rows = self.imu.window(self.anchor_t if self.anchor_t is not None else t, t)
@@ -222,6 +227,24 @@ class ImuPoseFilter:
         return self.source == 'fused'
 
     # ---- internals
+
+    def _motion_scale(self, t: float) -> float:
+        """How much less to trust a camera pose captured at t because the IMU says the phone
+        is (nearly) still: ``still_scale`` (sigma multiplier) when the rotation rate stays under
+        ``still_dps`` and the user acceleration under ``still_g`` over the last ``motion_s`` s,
+        1 from ``move_dps`` / ``move_g`` up, geometric in between. A still phone's drawn pose
+        then averages the camera's noise over many poses (the gyro holds its rotation, and
+        the velocity stays near zero), while a moving one follows the camera as before."""
+        if self.still_scale == 1.0 or self.imu is None:
+            return 1.0
+        ts, rows = self.imu.window(t - self.motion_s, t)
+        if len(ts) < 3:
+            return 1.0
+        w = math.degrees(float(np.sqrt(np.mean(np.sum((rows[:, 0:3] - self.bg) ** 2, axis=1)))))
+        ua = float(np.sqrt(np.mean(np.sum(rows[:, 6:9] ** 2, axis=1))))
+        m = max(min(max((w - self.still_dps) / (self.move_dps - self.still_dps), 0.0), 1.0),
+                min(max((ua - self.still_g) / (self.move_g - self.still_g), 0.0), 1.0))
+        return self.still_scale ** (1.0 - m)
 
     def _start(self, t, Rm, pm, cov_p, cov_r):
         P = np.zeros((15, 15))

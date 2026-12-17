@@ -195,6 +195,13 @@ position and velocity (world), world_from_device rotation, gyro bias and acceler
   (0.1 s), and so is the step when newly arrived samples move the head away from where the
   extrapolation had it (`head_blend`, 0.1 s): without the latter the drawn position jumped
   at every packet (simulation below).
+- **Still phone**: when the IMU says the phone is (nearly) still, a camera pose is trusted
+  less: its noise sigmas are multiplied by `still_scale` (8) when the rms rotation rate over
+  the last `motion_s` (0.25 s) stays under `still_dps` (6 deg/s) and the user acceleration
+  under `still_g` (0.03 g), by 1 from `move_dps` (40 deg/s) or `move_g` (0.15 g) up, and
+  geometrically in between. The gyro then holds the rotation and the drawn pose averages
+  many camera poses, while a moving phone follows the camera as before. Why and how much:
+  the real phone, below.
 - **Outliers**: a pose more than 45 degrees or 0.15 m from the prediction (a flipped
   identity, a misfit) is not fused; after 5 in a row the filter starts over from the camera.
   The biases survive a restart.
@@ -218,7 +225,8 @@ next); and the camera stamps may differ from the true exposure time by whatever
 `--time-shift` did not catch. Their sum is one residual offset between IMU and camera
 times, which `--imu-shift MS` adds to the IMU times. `tools/imu_calib.py` measures it by
 cross-correlating the angular speed |gyro| with the cameras' (independent of the frames).
-**It has not been measured with the real phone.** In the simulation (t15, synth camera
+On the real phone the replay favours 0 to -20 ms (The real phone, below); a dedicated
+calibration take is still to do. In the simulation (t15, synth camera
 poses, uplink symmetric) a deliberately wrong shift of 8 ms gave a moving error of
 2.76 / 4.68 mm against 2.79 / 4.78 mm for the default run: no measurable harm on that
 mostly slow motion, which says more about the motion than about the real phone.
@@ -262,6 +270,55 @@ IMU compare with this simulation, needs the headset. The simulated motion is the
 tracker's own smoothed (anything faster than about 5 Hz is gone, and its residual wiggle is
 partly tracker noise), so these numbers are a comparison of the two filters on plausible
 motion, not a prediction of the live result.
+
+## The real phone, 2026-12-17
+
+FrameMotion on the iPhone 17 Pro Max (iOS 27.2.1), home Wi-Fi, the Frame 192.168.0.115.
+
+**Link** (`tools/imu_check.py` on the Frame, phone lying still, 80 s): 99.5 Hz against the
+99-100 Hz asked, 0 lost of 8312, largest gap 11 ms, shortest round trip 4.6-5.6 ms, clock
+scatter 0.07-0.22 ms, drift settling to within +-1 ppm, |g| 1.000, |gyro| 0.0-0.2 deg/s.
+The first start stopped sending after 238 samples (2.4 s) for an unknown reason (not
+reproduced; the next start ran without a break). Background streaming (the phone locked)
+was not separately confirmed.
+
+**Live** (`fip.live --imu`, 100 s, dark app on the mirrored screen, phone hand-held and
+moved about; logs replayed below): every camera pose was fused (1183 of 1266; the rest
+when the IMU log had ended), none rejected. The wearer: "a bit better", but a phone held
+still still wobbles in every direction, and less on a white screen.
+
+The same session showed the tracker at **15 Hz with 108-130 ms from capture to result**
+(30 Hz and 51 ms before). The IMU is not the cause: its receiving thread took 5% of a core,
+and a 25 s run of the same command without `--imu` stepped in 26-27 ms while the mirror sent
+few frames and 34-75 ms once it sent 25-30 a second (the app's statistics redraw the screen
+continuously). The mirror's frames at full size cost the tracker the CPU.
+
+**Replay** (`tools/imu_replay.py POSES IMU`): the session's real camera poses and real IMU
+through the filters on live's clock (poses at their ready times, packets at their arrival
+times, 90 Hz render ticks). No ground truth: "still" is where the IMU says the hand barely
+moved (under 8 deg/s and 0.05 g, 26.9 s here) and scores the drawn corners' distance from
+their own 0.5 s moving average (the wobble); "moving" compares with the camera poses
+smoothed non-causally (sigma 70 ms; the tracker's noise partly stays in it).
+
+| drawn by | still: wobble rms / p90 | moving: error median / p90 | lag |
+|---|---|---|---|
+| raw camera poses | 3.67 / 5.40 mm | | |
+| camera only (KalmanPoseFilter) | 2.37 / 3.64 mm | 7.94 / 23.05 mm | 160 ms or more |
+| fused, as live ran it (`still_scale=1`) | 2.25 / 3.55 mm | 6.60 / 15.44 mm | 20 ms |
+| fused, camera sigmas x6.7 everywhere | 0.95 / 1.47 mm | 7.40 / 19.11 mm | 8 ms |
+| **fused, `still_scale=8` (the default now)** | **0.84 / 1.29 mm** | 7.34 / 15.64 mm | 4 ms |
+
+The same replay checks the conventions the docs above call unverified:
+
+- **Accelerometer sign** holds: with `acc_sign=1` the moving error is 18.30 / 72.74 mm
+  (against 7.40 / 19.11 with the default, at sigmas x6.7).
+- **The accelerometer helps**: with `use_acc=0` the lag is 148 ms and the moving error
+  9.81 / 31.29 mm.
+- **Time offset**: `--imu-shift` -20 / 0 / +20 / +40 ms gave moving errors 7.37 / 7.40 /
+  7.68 / 8.10 mm median: 0 or slightly negative. `tools/imu_calib.py` on this session said
+  43 ms but with a correlation of only 0.35, and its frame fit (34 deg from the convention,
+  51 pairs) disagrees with its own gravity check (2.9 deg): not enough deliberate motion in
+  the take for it. The gravity check and the replay agree with the convention.
 
 ## Using it
 

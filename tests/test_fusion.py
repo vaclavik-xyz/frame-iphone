@@ -132,3 +132,61 @@ def test_head_fade_removes_steps_and_settles():
     assert np.median(jerk(p1)) < 0.85 * np.median(jerk(p0))
     # no new samples or poses for the last 0.12 s: the fade is over, both draw the same pose
     assert np.allclose(M0, M1, atol=1e-9)
+
+
+def _still_buffer(t1, rate=100.0, gyro_dps=0.1, seed=0):
+    """A phone lying still face-up: rotation rate and user acceleration are noise only."""
+    rng = np.random.default_rng(seed)
+    ts = np.arange(0.0, t1, 1 / rate)
+    rows = np.zeros((len(ts), 14))
+    rows[:, 0] = ts
+    rows[:, 1:4] = rng.normal(0, np.radians(gyro_dps), (len(ts), 3))
+    rows[:, 4:7] = [0.0, 0.0, -1.0]
+    rows[:, 7:10] = rng.normal(0, 0.003, (len(ts), 3))
+    rows[:, 13] = 1.0
+    b = ImuBuffer(capacity=len(ts) + 16)
+    b.set_fit(fit_clock([int(10e9)], [10.0], [10.0], [int(10e9)]))
+    b.add(rows, 0)
+    return b
+
+
+def _still_spread(still_scale, seed=4):
+    """Drawn corner spread (mm rms) of a still phone from 15 Hz camera poses with the
+    tracker's dark-screen noise (3 mm, 3 deg; docs/imu.md, live 2026-12-17)."""
+    from fip.pose_noise import corners_of
+    rng = np.random.default_rng(seed)
+    f = ImuPoseFilter(_still_buffer(12.0), still_scale=still_scale)
+    T = np.eye(4)
+    T[:3, 3] = [0.1, 0.9, -0.4]
+    drawn = []
+    caps = np.arange(0.1, 11.8, 1 / 15)
+    k = 0
+    for tr in np.arange(0.5, 11.7, 1 / 90):
+        while k < len(caps) and caps[k] + 0.1 <= tr:
+            M = T.copy()
+            M[:3, 3] += rng.normal(0, 0.003, 3)
+            M[:3, :3] = rodrigues(rng.normal(0, np.radians(3.0), 3))
+            f.update(caps[k], M)
+            k += 1
+        if tr > 3.0:
+            drawn.append(corners_of(f.predict(tr)))
+    C = np.array(drawn)
+    return float(np.sqrt(np.mean(np.linalg.norm(C - C.mean(0), axis=2).mean(1) ** 2)) * 1000)
+
+
+def test_a_still_phone_trusts_the_camera_less():
+    """With the IMU saying the phone is still, still_scale averages the camera's noise over
+    more poses: the drawn pose wobbles much less (the live dark-screen complaint)."""
+    plain, still = _still_spread(1.0), _still_spread(8.0)
+    assert still < 0.65 * plain, (plain, still)            # 6.4 -> 3.7 mm when written
+
+
+def test_motion_scale_is_one_while_moving():
+    traj = Trajectory.synthetic(6.0, seed=3)
+    model = ImuModel(clock_offset_s=0.0, clock_drift_ppm=0.0)
+    f = ImuPoseFilter(_buffer(traj, model, 0.0, 6.0), still_scale=8.0)
+    rates = np.array([np.degrees(np.linalg.norm(traj.rates(t)[0])) for t in np.arange(1, 5, 0.01)])
+    t_fast = 1 + 0.01 * int(np.argmax(rates))
+    assert rates.max() > 60
+    assert f._motion_scale(t_fast) < 1.5
+    assert ImuPoseFilter(_still_buffer(3.0), still_scale=8.0)._motion_scale(2.0) > 7.0
