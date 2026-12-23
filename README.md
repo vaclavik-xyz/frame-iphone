@@ -14,12 +14,12 @@ input to forward.
 
 <p align="center">
   <img src="docs/img/camera-view.jpg" width="49%" alt="A Frame side camera's view: the phone in hand, its screen outline found (green/magenta)">
-  <img src="docs/img/test-card.jpg" width="23%" alt="The overlay's 3D test card: an iPhone 17 Pro Max model with the mirror on its screen">
+  <img src="docs/img/test-card.jpg" width="23%" alt="Offline preview render of the 3D iPhone model with a mock screen">
 </p>
 
 *Left: one of the Frame's side tracking cameras (infrared, fisheye) with the phone's
-screen found and posed in stereo. Right: the overlay's test card, rendered on a model of
-the phone.*
+screen found and posed in stereo. Right: an offline preview of the 3D phone model the
+overlay can draw (`--model3d`), with a mock screen.*
 
 ## How it works
 
@@ -96,9 +96,11 @@ Measured in the headset on 2026-12-17 and 2026-12-20. The details are in
 - **Still-phone jitter** dropped from 2.25 to 0.84 mm rms in replay once a still phone's
   camera poses were trusted less.
 - **Open problem:** a still phone still floats 5-10 mm off where the camera sees it. The
-  fusion causes this, not the camera. An optional zero-velocity update (`zupt_sigma`)
-  halves the error in replay but does not remove it (docs/imu.md, "2026-12-20").
-- **The finger cut-out works live:** the real thumb shows through the hole.
+  fusion causes this, not the camera. An optional zero-velocity update (`zupt_sigma`, with
+  `still_scale=3`) cuts the median offset by about 30% in replay but does not remove it
+  (docs/imu.md, "2026-12-20").
+- **The finger cut-out shows the real thumb** through the hole in the headset
+  (2026-12-16; its fit and lag weren't judged, docs/fingers.md).
 
 ### Why it is hard
 
@@ -107,9 +109,10 @@ Measured in the headset on 2026-12-17 and 2026-12-20. The details are in
 - **The detection nets run on the Frame's CPU** at 50-110 ms a step, next to SteamVR's own
   tracking. That gives roughly 10-15 camera poses a second, which is too few for fast
   motion.
-- **iOS allows no help from the phone side.** An app can't draw markers over other apps,
-  and a backgrounded app can't send IMU data reliably. See
-  [docs/plan.md](docs/plan.md).
+- **iOS allows little help from the phone side.** An app can't draw markers over other
+  apps. FrameMotion keeps streaming the IMU from the background through a location-mode
+  workaround, but how reliably it does so while another app is in front is unverified
+  (docs/plan.md, ios/FrameMotion/README.md).
 
 ## What would help next
 

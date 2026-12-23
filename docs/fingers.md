@@ -163,12 +163,16 @@ The benchmark with the flag off: 22.18 (miss 17.73%, false 32/7200, `--step-ms 3
 d1 + blob + unlit, defaults), the same as before the change; the tracker and the bench
 don't run any of this code.
 
+## Seen in the headset (2026-12-16 evening)
+
+With the mirror running and `--finger-cutout`, the wearer reported "the thumb in the hole
+is visible": the passthrough does show under transparent overlay pixels. The session as a
+whole was unusable because of the tracking shake, so nothing more about the cut-out (its
+fit, flicker, lag) was judged or measured.
+
 ## Not verified
 
-- That SteamVR shows passthrough (Room View) under transparent overlay pixels on the
-  Frame: the bezel's rounded corners already use per-pixel alpha in the same texture path,
-  but nobody has looked. If the hole shows black instead, the cut-out is useless as it is.
-- Anything about the look in the headset: alignment for each eye, flicker, lag.
+- Anything else about the look in the headset: alignment for each eye, flicker, lag.
 - A live smoke test (2026-12-16, headset not worn, test card): `fip.live --finger-cutout`
   started, loaded the model, tracked, and exited cleanly; no phone was in view, so no
   cut-out was drawn.
