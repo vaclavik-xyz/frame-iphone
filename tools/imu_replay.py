@@ -86,6 +86,25 @@ def spread(C, runs, k):
     return np.concatenate(d) if d else np.zeros(0)
 
 
+def offset(td, C, runs, tc, raw_C, half=0.5, min_n=5):
+    """Inside each still stretch: the drawn corners' distance (mm) from the raw camera poses'
+    corners averaged over td +- half (at least min_n poses): how far the drawn phone sits off
+    where the camera keeps seeing it, the slow wander and the 'floating' a drawn-only
+    moving average can't see."""
+    cs = np.concatenate([np.zeros((1, 4, 3)), np.cumsum(raw_C, axis=0)])
+    d = []
+    for a, b in runs:
+        t = td[a:b]
+        lo, hi = np.searchsorted(tc, t - half), np.searchsorted(tc, t + half)
+        n = hi - lo
+        ok = n >= min_n
+        if not ok.any():
+            continue
+        M = (cs[hi[ok]] - cs[lo[ok]]) / n[ok, None, None]
+        d.append(np.linalg.norm(C[a:b][ok] - M, axis=2).mean(1) * 1000)
+    return np.concatenate(d) if d else np.zeros(0)
+
+
 def replay(poses, log: ImuLog, a):
     buf = ImuBuffer(capacity=max(16, len(log)), shift_s=a.imu_shift / 1000)
     buf.set_fit(log.fit)
@@ -135,6 +154,7 @@ def score(ticks, D, cams, log: ImuLog, a):
         C = np.array([x if x is not None else np.full((4, 3), np.nan) for x in D[name]])
         runs = stretches(still & ok, int(a.still_min_s * 90))
         sp = spread(C, runs, 45)
+        off = offset(td, C, runs, tc, raw_C)
         i = np.flatnonzero(ok[1:-1] & ok[:-2] & ok[2:]) + 1
         sh = np.linalg.norm(C[i + 1] - 2 * C[i] + C[i - 1], axis=2).mean(1) * 1000
         sh_still = sh[still[i]]
@@ -153,7 +173,7 @@ def score(ticks, D, cams, log: ImuLog, a):
         if lagd:
             med = {k: float(np.median(np.concatenate(v))) for k, v in lagd.items()}
             lag = min(med, key=med.get)
-        out[name] = dict(still_s=float(sum(b - a_ for a_, b in runs) / 90), still_spread=sp, still_shake=sh_still,
+        out[name] = dict(still_s=float(sum(b - a_ for a_, b in runs) / 90), still_spread=sp, still_offset=off, still_shake=sh_still,
                          moving_err=err, lag_ms=lag)
     return out
 
@@ -194,13 +214,14 @@ def main(argv=None):
         m = s[k]
         sp = m['still_spread']
         row = dict(still_s=m['still_s'], spread_rms=float(np.sqrt(np.mean(sp ** 2))) if len(sp) else None,
-                   spread_p90=pc(sp, 90), shake_still_med=pc(m['still_shake'], 50),
+                   spread_p90=pc(sp, 90), offset_med=pc(m['still_offset'], 50),
+                   offset_p90=pc(m['still_offset'], 90), shake_still_med=pc(m['still_shake'], 50),
                    shake_still_p90=pc(m['still_shake'], 90), moving_err_med=pc(m['moving_err'], 50),
                    moving_err_p90=pc(m['moving_err'], 90), lag_ms=m['lag_ms'])
         summary[k] = row
-        print('%-7s still %5.1f s: spread rms %.2f p90 %.2f mm, shake med %.3f p90 %.3f mm | moving: err med %.2f '
+        print('%-7s still %5.1f s: spread rms %.2f p90 %.2f mm, offset med %.2f p90 %.2f mm, shake med %.3f p90 %.3f mm | moving: err med %.2f '
               'p90 %.2f mm, lag %s ms' % (k, row['still_s'], row['spread_rms'] or float('nan'), row['spread_p90'],
-                                         row['shake_still_med'], row['shake_still_p90'], row['moving_err_med'],
+                                         row['offset_med'], row['offset_p90'], row['shake_still_med'], row['shake_still_p90'], row['moving_err_med'],
                                          row['moving_err_p90'], row['lag_ms']))
     print('fusion', stats)
     if a.json:

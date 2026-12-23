@@ -125,7 +125,7 @@ class ImuPoseFilter:
                  acc_bias_walk=0.001, acc_bias0=0.05, gyro_bias0=1.0, vel0=0.5, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
                  reset_after=0.5, max_rejects=5, blend=0.1, head_blend=0.1, switch_s=0.15,
                  still_scale=8.0, still_dps=6.0, move_dps=40.0, still_g=0.03, move_g=0.15, motion_s=0.25,
-                 screen_from_device=None):
+                 zupt_sigma=0.0, screen_from_device=None):
         self.imu = imu
         self.camera = camera if camera is not None else KalmanPoseFilter()
         self.pos_sigma, self.depth_sigma = float(pos_sigma), float(depth_sigma)
@@ -142,6 +142,7 @@ class ImuPoseFilter:
         self.still_scale, self.motion_s = float(still_scale), float(motion_s)
         self.still_dps, self.move_dps = float(still_dps), float(move_dps)
         self.still_g, self.move_g = float(still_g), float(move_g)
+        self.zupt_sigma = float(zupt_sigma)
         self.S = F.SCREEN_FROM_DEVICE if screen_from_device is None else np.asarray(screen_from_device, float)
         self.bg = np.zeros(3)                     # biases survive a restart
         self.ba = np.zeros(3)
@@ -169,7 +170,8 @@ class ImuPoseFilter:
         self.stats['updates'] += 1
         Rm = F.world_device(M[:3, :3], self.S)
         pm = M[:3, 3]
-        k = (self.mono_scale if kind == 'mono' else 1.0) * self._motion_scale(t)
+        m = self._motion(t)
+        k = (self.mono_scale if kind == 'mono' else 1.0) * self.still_scale ** (1.0 - m)
         cov_p = _screen_cov(M[:3, :3], k * self.pos_sigma, k * self.depth_sigma)
         cov_r = _screen_cov(M[:3, :3], k * self.tilt_sigma, k * self.spin_sigma)
         ts, rows = self.imu.window(self.anchor_t if self.anchor_t is not None else t, t)
@@ -190,15 +192,22 @@ class ImuPoseFilter:
                 self._start(t, Rm, pm, cov_p, cov_r)
             return out
         self.rejects = 0
-        H = np.zeros((6, 15))
+        zupt = self.zupt_sigma > 0 and m == 0.0
+        n = 9 if zupt else 6
+        H = np.zeros((n, 15))
         H[0:3, 0:3] = np.eye(3)
         H[3:6, 6:9] = np.eye(3)
-        Rn = np.zeros((6, 6))
+        Rn = np.zeros((n, n))
         Rn[0:3, 0:3], Rn[3:6, 3:6] = cov_p, cov_r
+        r = [r_p, r_r]
+        if zupt:                                   # the IMU says still: velocity 0
+            H[6:9, 3:6] = np.eye(3)
+            Rn[6:9, 6:9] = np.eye(3) * self.zupt_sigma ** 2
+            r.append(-s.v)
         Pm = s.P
         Sx = H @ Pm @ H.T + Rn
         K = Pm @ H.T @ np.linalg.inv(Sx)
-        dx = K @ np.concatenate([r_p, r_r])
+        dx = K @ np.concatenate(r)
         IKH = np.eye(15) - K @ H
         s.P = IKH @ Pm @ IKH.T + K @ Rn @ K.T
         s.p = s.p + dx[0:3]
@@ -229,13 +238,21 @@ class ImuPoseFilter:
     # ---- internals
 
     def _motion_scale(self, t: float) -> float:
-        """How much less to trust a camera pose captured at t because the IMU says the phone
-        is (nearly) still: ``still_scale`` (sigma multiplier) when the rotation rate stays under
-        ``still_dps`` and the user acceleration under ``still_g`` over the last ``motion_s`` s,
-        1 from ``move_dps`` / ``move_g`` up, geometric in between. A still phone's drawn pose
-        then averages the camera's noise over many poses (the gyro holds its rotation, and
-        the velocity stays near zero), while a moving one follows the camera as before."""
-        if self.still_scale == 1.0 or self.imu is None:
+        return self.still_scale ** (1.0 - self._motion(t))
+
+    def _motion(self, t: float) -> float:
+        """0 (still) to 1 (moving) from the IMU over the last ``motion_s`` s before t: 0 while
+        the rotation rate stays under ``still_dps`` and the user acceleration under
+        ``still_g``, 1 from ``move_dps`` / ``move_g`` up, linear in between.
+
+        A camera pose's sigmas are multiplied by ``still_scale ** (1 - m)``: a still phone's
+        drawn pose then averages the camera's noise over many poses (the gyro holds its
+        rotation), while a moving one follows the camera as before. With ``zupt_sigma`` > 0
+        a fully still update (m == 0) also measures the velocity as zero (sigma
+        ``zupt_sigma`` m/s): the accelerometer's bias can't then walk the position off
+        where the camera sees it (live 2026-12-20, docs/imu.md). Off by default: measured
+        on one session only."""
+        if self.imu is None or (self.still_scale == 1.0 and self.zupt_sigma <= 0):
             return 1.0
         ts, rows = self.imu.window(t - self.motion_s, t)
         if len(ts) < 3:
@@ -244,7 +261,7 @@ class ImuPoseFilter:
         ua = float(np.sqrt(np.mean(np.sum(rows[:, 6:9] ** 2, axis=1))))
         m = max(min(max((w - self.still_dps) / (self.move_dps - self.still_dps), 0.0), 1.0),
                 min(max((ua - self.still_g) / (self.move_g - self.still_g), 0.0), 1.0))
-        return self.still_scale ** (1.0 - m)
+        return m
 
     def _start(self, t, Rm, pm, cov_p, cov_r):
         P = np.zeros((15, 15))

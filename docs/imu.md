@@ -320,6 +320,46 @@ The same replay checks the conventions the docs above call unverified:
   51 pairs) disagrees with its own gravity check (2.9 deg): not enough deliberate motion in
   the take for it. The gravity check and the replay agree with the convention.
 
+## The real phone in the headset, 2026-12-20
+
+Live with `still_scale=8` and the mirror scaled to 1080 px (`--net screen-d2 --corners
+corners-d1 --hybrid blob_corners=true --hybrid corners_when_unlit=true --no-lit --hold 0.8
+--time-shift -14 --imu`), four steps: dark screen lying still, dark in hand still, dark
+moving, white (all three). Logs on the Frame in `out/imu-live-1220-2235`.
+
+What the wearer saw: lying still, the drawn phone "trembles a little and floats"; in hand,
+the same but less trembling; dark and moving, the overlay was turned round at times and
+stuck in place instead of following; white tracked "considerably better" in all three, still
+floating a little when lying still.
+
+What the logs say:
+
+- **Tracker rate**: 9-17 poses a second (step median 49-112 ms; dark ~10/s, white 13-17/s).
+  That is the d2 + d1 hybrid's known cost on the Frame's CPU (docs/network.md, step times
+  72-108 ms on the bench), with the mirror updating at about 30 frames a second.
+- **Dark and moving**: 28-100% of the sets found no phone in 30 s windows; 21 poses were
+  rejected as outliers (one with the corners spreading 17 mm rms: a flipped pose).
+- **The float is the fusion, not the camera**: over an 18 s lying-still stretch the raw
+  stereo poses stay within about 2 mm while the drawn pose walks some 10 mm and keeps a
+  5 mm offset (a one-off look at the logs). `tools/imu_replay.py` now
+  measures it as **offset**: the drawn corners against the raw camera corners averaged over
+  +-0.5 s, inside still stretches. On this session:
+
+| fused, `--set` | offset median / p90 | wobble rms / p90 | moving median / p90 |
+|---|---|---|---|
+| camera only (reference) | 1.95 / 4.43 mm | | |
+| default (`still_scale=8`) | 4.06 / 10.37 mm | 3.25 / 1.16 mm | 6.21 / 19.73 mm |
+| `still_scale=1` | 3.01 / 7.81 mm | 3.86 / 3.35 mm | 5.58 / 18.00 mm |
+| `still_scale=3` | 3.22 / 7.18 mm | 3.35 / 1.84 mm | 5.69 / 17.99 mm |
+| `zupt_sigma=0.005` | 2.91 / 8.86 mm | 3.24 / 1.08 mm | 6.48 / 20.89 mm |
+| `still_scale=3 zupt_sigma=0.005` | 2.31 / 6.95 mm | 3.19 / 1.11 mm | 5.86 / 18.65 mm |
+
+(The wobble rms is above its p90 here: a few flipped poses dominate the mean.) The
+zero-velocity update (`zupt_sigma`) with a lower `still_scale` halves the median offset but
+the fused pose still sits further off than the camera's own; not made the default, as one
+session can't settle it. **Not resolved**: where the remaining offset comes from (a wrong
+accelerometer bias estimate, the device-to-screen lever arm, or the frame convention).
+
 ## Using it
 
 ### First check with the real phone (seconds)
