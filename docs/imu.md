@@ -337,7 +337,8 @@ What the logs say:
 - **Tracker rate**: 9-17 poses a second (step median 49-112 ms; dark ~10/s, white 13-17/s).
   That is the d2 + d1 hybrid's known cost on the Frame's CPU (docs/network.md, step times
   72-108 ms on the bench), with the mirror updating at about 30 frames a second.
-- **Dark and moving**: 28-100% of the sets found no phone in 30 s windows; 21 poses were
+- **Dark and moving**: 33-71% of the sets found no phone (live's status lines, about 4 s
+  each; the white-screen step: 0-2% per 30 s); 21 poses were
   rejected as outliers (one with the corners spreading 17 mm rms: a flipped pose).
 - **The float is the fusion, not the camera**: over an 18 s lying-still stretch the raw
   stereo poses stay within about 2 mm while the drawn pose walks some 10 mm and keeps a
