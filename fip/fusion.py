@@ -125,7 +125,7 @@ class ImuPoseFilter:
                  acc_bias_walk=0.001, acc_bias0=0.05, gyro_bias0=1.0, vel0=0.5, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
                  reset_after=0.5, max_rejects=5, blend=0.1, head_blend=0.1, switch_s=0.15,
                  still_scale=8.0, still_dps=6.0, move_dps=40.0, still_g=0.03, move_g=0.15, motion_s=0.25,
-                 zupt_sigma=0.0, screen_from_device=None):
+                 zupt_sigma=0.0, zupt_max_v=0.01, screen_from_device=None):
         self.imu = imu
         self.camera = camera if camera is not None else KalmanPoseFilter()
         self.pos_sigma, self.depth_sigma = float(pos_sigma), float(depth_sigma)
@@ -142,7 +142,7 @@ class ImuPoseFilter:
         self.still_scale, self.motion_s = float(still_scale), float(motion_s)
         self.still_dps, self.move_dps = float(still_dps), float(move_dps)
         self.still_g, self.move_g = float(still_g), float(move_g)
-        self.zupt_sigma = float(zupt_sigma)
+        self.zupt_sigma, self.zupt_max_v = float(zupt_sigma), float(zupt_max_v)
         self.S = F.SCREEN_FROM_DEVICE if screen_from_device is None else np.asarray(screen_from_device, float)
         self.bg = np.zeros(3)                     # biases survive a restart
         self.ba = np.zeros(3)
@@ -192,7 +192,10 @@ class ImuPoseFilter:
                 self._start(t, Rm, pm, cov_p, cov_r)
             return out
         self.rejects = 0
-        zupt = self.zupt_sigma > 0 and m == 0.0
+        # the IMU can't tell a slow steady slide from rest (no rotation, no acceleration):
+        # the camera filter's velocity must agree that the phone stays put
+        zupt = (self.zupt_sigma > 0 and m == 0.0
+                and float(np.linalg.norm(getattr(self.camera, 'v', np.zeros(3)))) < self.zupt_max_v)
         n = 9 if zupt else 6
         H = np.zeros((n, 15))
         H[0:3, 0:3] = np.eye(3)
@@ -248,10 +251,11 @@ class ImuPoseFilter:
         A camera pose's sigmas are multiplied by ``still_scale ** (1 - m)``: a still phone's
         drawn pose then averages the camera's noise over many poses (the gyro holds its
         rotation), while a moving one follows the camera as before. With ``zupt_sigma`` > 0
-        a fully still update (m == 0) also measures the velocity as zero (sigma
-        ``zupt_sigma`` m/s): the accelerometer's bias can't then walk the position off
-        where the camera sees it (live 2026-12-20, docs/imu.md). Off by default: measured
-        on one session only."""
+        a fully still update (m == 0, and the camera filter's speed under ``zupt_max_v``
+        m/s: a steady slide looks still to the IMU) also measures the velocity as zero
+        (sigma ``zupt_sigma`` m/s): the accelerometer's bias can't then walk the position
+        off where the camera sees it (live 2026-12-20, docs/imu.md). Off by default:
+        measured on one session only."""
         if self.imu is None or (self.still_scale == 1.0 and self.zupt_sigma <= 0):
             return 1.0
         ts, rows = self.imu.window(t - self.motion_s, t)

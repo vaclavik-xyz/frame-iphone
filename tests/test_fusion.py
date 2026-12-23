@@ -190,3 +190,48 @@ def test_motion_scale_is_one_while_moving():
     assert rates.max() > 60
     assert f._motion_scale(t_fast) < 1.5
     assert ImuPoseFilter(_still_buffer(3.0), still_scale=8.0)._motion_scale(2.0) > 7.0
+
+
+def _zupt_error(zupt_sigma, speed=0.0, acc_bias_g=0.0, seed=4):
+    """Median drawn position error (mm) of a phone the IMU sees as still (no rotation; user
+    acceleration noise plus a constant bias along x) while 15 Hz camera poses (1 mm noise)
+    put it at rest or sliding steadily along x at ``speed`` m/s."""
+    rng = np.random.default_rng(seed)
+    b = _still_buffer(12.0)
+    if acc_bias_g:
+        rows = b.window(-1.0, 13.0)[1].copy()
+        b = ImuBuffer(capacity=len(rows) + 16)
+        b.set_fit(fit_clock([int(10e9)], [10.0], [10.0], [int(10e9)]))
+        ts = np.arange(0.0, 12.0, 0.01)[:len(rows)]
+        full = np.zeros((len(rows), 14))
+        full[:, 0] = ts
+        full[:, 1:] = rows[:, :13]
+        full[:, 7] += acc_bias_g
+        b.add(full, 0)
+    f = ImuPoseFilter(b, still_scale=8.0, zupt_sigma=zupt_sigma)
+    p0 = np.array([0.1, 0.9, -0.4])
+    caps = np.arange(0.1, 11.8, 1 / 15)
+    k, err = 0, []
+    for tr in np.arange(0.5, 11.7, 1 / 90):
+        while k < len(caps) and caps[k] + 0.1 <= tr:
+            M = np.eye(4)
+            M[:3, 3] = p0 + [speed * caps[k], 0.0, 0.0] + rng.normal(0, 0.001, 3)
+            f.update(caps[k], M)
+            k += 1
+        if tr > 3.0:
+            err.append(np.linalg.norm(f.predict(tr)[:3, 3] - (p0 + [speed * tr, 0.0, 0.0])) * 1000)
+    return float(np.median(err))
+
+
+def test_zero_velocity_update_holds_a_still_phone():
+    """zupt_sigma keeps an accelerometer bias from walking a still phone's drawn pose off
+    the camera's (live 2026-12-20: 'it floats')."""
+    off, on = _zupt_error(0.0, acc_bias_g=0.02), _zupt_error(0.005, acc_bias_g=0.02)
+    assert on < 0.85 * off, (off, on)                    # 1.66 -> 1.25 mm when written
+
+
+def test_zero_velocity_update_stays_out_of_a_slow_slide():
+    """A steady slide without rotation looks still to the IMU; the camera filter's speed
+    gate keeps the update from holding the drawn pose back."""
+    off, on = _zupt_error(0.0, speed=0.03), _zupt_error(0.005, speed=0.03)
+    assert on < off + 1.0, (off, on)    # 1.31 -> 1.59 mm; 31.6 without the speed gate
