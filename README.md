@@ -97,7 +97,7 @@ Measured in the headset on 2026-12-17 and 2026-12-20. The details are in
   camera poses were trusted less.
 - **Open problem:** a still phone still floats 5-10 mm off where the camera sees it. The
   fusion causes this, not the camera. An optional zero-velocity update (`zupt_sigma`, with
-  `still_scale=3`) cuts the median offset by about 30% in replay but does not remove it
+  `still_scale=3`) cuts the median offset by about 44% in replay but does not remove it
   (docs/imu.md, "2026-12-20").
 - **The finger cut-out shows the real thumb** through the hole in the headset
   (2026-12-16; its fit and lag weren't judged, docs/fingers.md).
@@ -110,9 +110,9 @@ Measured in the headset on 2026-12-17 and 2026-12-20. The details are in
   tracking. That gives roughly 10-15 camera poses a second, which is too few for fast
   motion.
 - **iOS allows little help from the phone side.** An app can't draw markers over other
-  apps. FrameMotion keeps streaming the IMU from the background through a location-mode
-  workaround, but how reliably it does so while another app is in front is unverified
-  (docs/plan.md, ios/FrameMotion/README.md).
+  apps ([docs/plan.md](docs/plan.md)). Background IMU is limited too: FrameMotion keeps
+  streaming while another app is in front through a location-mode workaround, but how
+  reliably is unverified ([ios/FrameMotion/README.md](ios/FrameMotion/README.md)).
 
 ## What would help next
 

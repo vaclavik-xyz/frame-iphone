@@ -32,6 +32,7 @@ accelerometer bias ba (m/s^2, physical sign), both in the device frame. The erro
 """
 from __future__ import annotations
 
+import collections
 import math
 from typing import Optional
 
@@ -125,7 +126,7 @@ class ImuPoseFilter:
                  acc_bias_walk=0.001, acc_bias0=0.05, gyro_bias0=1.0, vel0=0.5, use_acc=1.0, acc_sign=F.ACC_SIGN, imu_timeout=0.15, max_ahead=0.1,
                  reset_after=0.5, max_rejects=5, blend=0.1, head_blend=0.1, switch_s=0.15,
                  still_scale=8.0, still_dps=6.0, move_dps=40.0, still_g=0.03, move_g=0.15, motion_s=0.25,
-                 zupt_sigma=0.0, zupt_max_v=0.01, screen_from_device=None):
+                 zupt_sigma=0.0, zupt_max_v=0.005, zupt_window=1.0, screen_from_device=None):
         self.imu = imu
         self.camera = camera if camera is not None else KalmanPoseFilter()
         self.pos_sigma, self.depth_sigma = float(pos_sigma), float(depth_sigma)
@@ -143,6 +144,7 @@ class ImuPoseFilter:
         self.still_dps, self.move_dps = float(still_dps), float(move_dps)
         self.still_g, self.move_g = float(still_g), float(move_g)
         self.zupt_sigma, self.zupt_max_v = float(zupt_sigma), float(zupt_max_v)
+        self.zupt_window = float(zupt_window)
         self.S = F.SCREEN_FROM_DEVICE if screen_from_device is None else np.asarray(screen_from_device, float)
         self.bg = np.zeros(3)                     # biases survive a restart
         self.ba = np.zeros(3)
@@ -160,6 +162,7 @@ class ImuPoseFilter:
         self.rejects = 0
         self.source = None                         # 'fused' or 'camera': what predict drew last
         self._fade = _Fade()
+        self._cam_hist = collections.deque(maxlen=64)  # (capture t, position) for the zupt gate
 
     def update(self, t: float, M: np.ndarray, kind: str = 'stereo') -> np.ndarray:
         """t: capture time (s, Frame CLOCK_MONOTONIC); M: world_from_screen. Returns the
@@ -170,6 +173,7 @@ class ImuPoseFilter:
         self.stats['updates'] += 1
         Rm = F.world_device(M[:3, :3], self.S)
         pm = M[:3, 3]
+        self._cam_hist.append((t, pm.copy()))
         m = self._motion(t)
         k = (self.mono_scale if kind == 'mono' else 1.0) * self.still_scale ** (1.0 - m)
         cov_p = _screen_cov(M[:3, :3], k * self.pos_sigma, k * self.depth_sigma)
@@ -193,9 +197,8 @@ class ImuPoseFilter:
             return out
         self.rejects = 0
         # the IMU can't tell a slow steady slide from rest (no rotation, no acceleration):
-        # the camera filter's velocity must agree that the phone stays put
-        zupt = (self.zupt_sigma > 0 and m == 0.0
-                and float(np.linalg.norm(getattr(self.camera, 'v', np.zeros(3)))) < self.zupt_max_v)
+        # the camera poses must agree that the phone stays put
+        zupt = self.zupt_sigma > 0 and m == 0.0 and self._camera_at_rest(t)
         n = 9 if zupt else 6
         H = np.zeros((n, 15))
         H[0:3, 0:3] = np.eye(3)
@@ -240,6 +243,20 @@ class ImuPoseFilter:
 
     # ---- internals
 
+    def _camera_at_rest(self, t: float) -> bool:
+        """The camera poses of the last ``zupt_window`` s (at least 6) fit a straight line
+        slower than ``zupt_max_v`` m/s. A slope over a second of poses is far less noisy than
+        a filter's instantaneous velocity (1 mm pose noise at 15 Hz: about 1 mm/s), so a
+        phone at rest passes and a slow steady slide, which the IMU can't see, does not."""
+        P = [(tc, p) for tc, p in self._cam_hist if tc >= t - self.zupt_window]
+        if len(P) < 6:
+            return False
+        ts = np.array([x[0] for x in P])
+        X = np.array([x[1] for x in P])
+        tt = ts - ts.mean()
+        slope = (tt @ (X - X.mean(0))) / float(tt @ tt)
+        return float(np.linalg.norm(slope)) < self.zupt_max_v
+
     def _motion_scale(self, t: float) -> float:
         return self.still_scale ** (1.0 - self._motion(t))
 
@@ -251,8 +268,9 @@ class ImuPoseFilter:
         A camera pose's sigmas are multiplied by ``still_scale ** (1 - m)``: a still phone's
         drawn pose then averages the camera's noise over many poses (the gyro holds its
         rotation), while a moving one follows the camera as before. With ``zupt_sigma`` > 0
-        a fully still update (m == 0, and the camera filter's speed under ``zupt_max_v``
-        m/s: a steady slide looks still to the IMU) also measures the velocity as zero
+        a fully still update (m == 0, and the camera poses of the last ``zupt_window`` s
+        moving slower than ``zupt_max_v`` m/s: a steady slide without rotation looks still
+        to the IMU, ``_camera_at_rest``) also measures the velocity as zero
         (sigma ``zupt_sigma`` m/s): the accelerometer's bias can't then walk the position
         off where the camera sees it (live 2026-12-20, docs/imu.md). Off by default:
         measured on one session only."""

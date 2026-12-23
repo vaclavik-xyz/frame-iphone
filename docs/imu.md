@@ -354,15 +354,18 @@ What the logs say:
 | `still_scale=3` | 3.22 / 7.18 mm | 3.35 / 1.84 mm | 5.69 / 17.99 mm |
 | `zupt_sigma=0.005`, no speed gate | 2.91 / 8.86 mm | 3.24 / 1.08 mm | 6.48 / 20.89 mm |
 | `still_scale=3 zupt_sigma=0.005`, no speed gate | 2.31 / 6.95 mm | 3.19 / 1.11 mm | 5.86 / 18.65 mm |
-| `zupt_sigma=0.005` (gate `zupt_max_v=0.01`) | 3.66 / 9.07 mm | 3.23 / 1.27 mm | 6.33 / 19.78 mm |
-| `still_scale=3 zupt_sigma=0.005` (gate 0.01) | 2.88 / 7.10 mm | 3.29 / 1.70 mm | 5.74 / 18.05 mm |
+| `zupt_sigma=0.005` (slope gate 5 mm/s, the default) | 2.74 / 8.91 mm | 3.21 / 1.12 mm | 6.18 / 19.68 mm |
+| **`still_scale=3 zupt_sigma=0.005`** (slope gate) | **2.26 / 7.09 mm** | 3.22 / 1.30 mm | 5.62 / 17.99 mm |
 
 (The wobble rms is above its p90 here: a few flipped poses dominate the mean.) The
 zero-velocity update (`zupt_sigma`) with a lower `still_scale` cuts the median offset by
-29-43% but the fused pose still sits further off than the camera's own. The speed gate
-(`zupt_max_v`: the camera filter's speed must be under 0.01 m/s) is there because a steady
-slide without rotation looks still to the IMU: in `tests/test_fusion.py` a 3 cm/s slide is
-drawn 31.6 mm off (median) without the gate, 1.6 mm with it. It's not made the default, as one
+44% (4.06 to 2.26 mm) but the fused pose still sits further off than the camera's own. The
+gate (`zupt_max_v`, `zupt_window`: the camera positions of the last second must fit a line
+slower than 5 mm/s) is there because a steady slide without rotation looks still to the
+IMU: in `tests/test_fusion.py` a 1 / 3 cm/s slide is drawn 10.4 / 31.6 mm off (median)
+without it and 1.3 mm with it, as with the update off. A first gate on the camera filter's
+instantaneous speed (under 0.01 m/s) passed too rarely at rest: that estimate is about as
+noisy as a slow slide. It's not made the default, as one
 session can't settle it. **Not resolved**: where the remaining offset comes from (a wrong
 accelerometer bias estimate, the device-to-screen lever arm, or the frame convention).
 

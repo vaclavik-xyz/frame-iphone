@@ -227,11 +227,12 @@ def test_zero_velocity_update_holds_a_still_phone():
     """zupt_sigma keeps an accelerometer bias from walking a still phone's drawn pose off
     the camera's (live 2026-12-20: 'it floats')."""
     off, on = _zupt_error(0.0, acc_bias_g=0.02), _zupt_error(0.005, acc_bias_g=0.02)
-    assert on < 0.85 * off, (off, on)                    # 1.66 -> 1.25 mm when written
+    assert on < 0.5 * off, (off, on)                     # 1.66 -> 0.44 mm when written
 
 
 def test_zero_velocity_update_stays_out_of_a_slow_slide():
-    """A steady slide without rotation looks still to the IMU; the camera filter's speed
-    gate keeps the update from holding the drawn pose back."""
-    off, on = _zupt_error(0.0, speed=0.03), _zupt_error(0.005, speed=0.03)
-    assert on < off + 1.0, (off, on)    # 1.31 -> 1.59 mm; 31.6 without the speed gate
+    """A steady slide without rotation looks still to the IMU; the gate on the camera poses'
+    one-second slope keeps the update from holding the drawn pose back."""
+    for speed in (0.01, 0.03):
+        off, on = _zupt_error(0.0, speed=speed), _zupt_error(0.005, speed=speed)
+        assert on < off + 0.5, (speed, off, on)   # 1.31 both; 10.4 / 31.6 mm without the gate
